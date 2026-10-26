@@ -14,7 +14,8 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | 触摸 (novatek nt36672a) | **内建** | `event2`, 多点，开机即用 |
 | 蓝牙 (WCN3990) | **内建 + 开机自启** | `hci0`, BLE HID 鼠标/键盘已验证 |
 | 电源键 / 音量键 | **内建** | `pm8941_pwrkey` + `pm8941_resin` + `gpio-keys` |
-| 息屏（空闲关背光） | **开机自启** | `x8-screenctl` service，300s，电源键切换 |
+| 息屏（DPMS + 背光） | **开机自启** | `x8-screenctl` service，300s；off=背光0+DPMS off，on=DPMS on+背光恢复 |
+| 亮度调节 | **可用** | `x8-brightness [N\|+N\|-N\|on\|off\|save]`，0–100%，持久化 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
 
 以下仍未打通，原因见文末「未完成」：音频（ADSP）、电池充电、GPU、

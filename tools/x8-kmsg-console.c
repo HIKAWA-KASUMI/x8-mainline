@@ -51,6 +51,8 @@ static int flip_armed;		/* SetCrtc 成功后才能 page flip */
 static int drm_fd = -1;
 static uint32_t crtc_id, conn_id;
 static drmModeModeInfo crtc_mode;
+static uint32_t dpms_prop_id;
+static int panel_dpms_on = 1;	/* 当前面板 DPMS 状态 */
 
 static char lines[MAX_LINES][X8_LINE_MAX];
 static uint32_t colors[MAX_LINES];
@@ -96,6 +98,7 @@ static int uptime_sec(void)
 }
 
 static int flip_frame(void);
+static int panel_set_dpms(int on);
 
 static void draw_char(int x, int y, unsigned char ch, uint32_t fg, uint32_t bg)
 {
@@ -347,7 +350,29 @@ static void drain_fifo(int fd)
 			char c = buf[i];
 			if (c == '\n') {
 				acc[acc_len] = 0;
-				append_raw(acc, C_FIFO);
+				/*
+				 * 以 '@' 开头的是控制命令，不上屏。
+				 *   @on / @off  面板 DPMS 开关（真正下电）
+				 *   @status     把当前状态打到 stderr
+				 * 其他内容照旧当文本显示。
+				 */
+				if (acc[0] == '@') {
+					if (!strcmp(acc, "@on")) {
+						panel_set_dpms(1);
+					} else if (!strcmp(acc, "@off")) {
+						panel_set_dpms(0);
+					} else if (!strcmp(acc, "@status")) {
+						fprintf(stderr,
+							"dpms=%s cur=%d\n",
+							panel_dpms_on ? "on" : "off",
+							fb_cur);
+					} else {
+						fprintf(stderr,
+							"unknown cmd: %s\n", acc);
+					}
+				} else {
+					append_raw(acc, C_FIFO);
+				}
 				acc_len = 0;
 			} else if (acc_len < sizeof(acc) - 1) {
 				acc[acc_len++] = c;
@@ -362,6 +387,39 @@ static void on_sig(int sig)
 	_exit(0);	/* 不清 CRTC，画面保留 */
 }
 
+/*
+ * 面板 DPMS 控制。
+ *
+ * /sys/class/drm/card0-DSI-1/dpms 是只读的 —— 那是给「没有用户态 DRM
+ * master」的场景用的 sysfs 辅助属性。本进程是唯一的 DRM master，所以
+ * 息屏必须由它自己通过 drmModeConnectorSetProperty 完成，否则面板
+ * 永远停在 on、DSI 时钟不停、真正省不了电。
+ *
+ * DPMS off 会走完整的 disable 链：crtc 关 → DSI video 停 → panel
+ * .disable()（发 0x28 Display Off）→ .unprepare()（发 0x10 进 sleep、
+ * 关 reset、关 LAB/IBB）。这与只把背光写 0 完全不是一回事。
+ */
+static int panel_set_dpms(int on)
+{
+	int rc;
+
+	if (!dpms_prop_id)
+		return -1;
+	if (panel_dpms_on == on)
+		return 0;
+
+	rc = drmModeConnectorSetProperty(drm_fd, conn_id, dpms_prop_id,
+					 on ? DRM_MODE_DPMS_ON
+					    : DRM_MODE_DPMS_OFF);
+	if (rc) {
+		fprintf(stderr, "DPMS %s failed: %s\n",
+			on ? "on" : "off", strerror(-rc));
+		return -1;
+	}
+	panel_dpms_on = on;
+	return 0;
+}
+
 static unsigned long flip_ok, flip_fail, flip_setcrtc;
 
 static int flip_frame(void)
@@ -369,6 +427,12 @@ static int flip_frame(void)
 	int back, ret;
 
 	if (!flip_armed || fb_cur < 0 || !fb_id[0] || !fb_id[1])
+		return -1;
+	/*
+	 * 面板 DPMS off 时 crtc 已关，此时 flip 会失败；更重要的是
+	 * 一旦有 flip 请求，DRM 可能把 crtc 重新 enable，面板就白关了。
+	 */
+	if (!panel_dpms_on)
 		return -1;
 
 	back = fb_cur ^ 1;
@@ -522,6 +586,22 @@ int main(int argc, char **argv)
 	conn_id = conn->connector_id;
 	crtc_mode = *mode;
 	drm_fd = fd;
+
+	for (i = 0; i < conn->count_props; i++) {
+		drmModePropertyPtr pr =
+			drmModeGetProperty(fd, conn->props[i]);
+		if (!pr)
+			continue;
+		if (!strcmp(pr->name, "DPMS"))
+			dpms_prop_id = pr->prop_id;
+		drmModeFreeProperty(pr);
+	}
+	if (dpms_prop_id)
+		printf("DPMS property id=%u (panel control enabled)\n",
+		       dpms_prop_id);
+	else
+		fprintf(stderr, "no DPMS property on connector, "
+			"panel power control unavailable\n");
 
 	fb = fb_map[0];
 	fb_pitch_px = (int)(pitch / 4);

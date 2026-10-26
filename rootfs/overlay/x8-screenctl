@@ -26,8 +26,11 @@ import sys
 import time
 
 BACKLIGHT = "/sys/class/backlight/backlight/brightness"
-BLANK = "/sys/class/graphics/fb0/blank"
 LOG = "/var/log/x8-screenctl.log"
+
+# x8-kmsg-console 持有 DRM master，面板 DPMS 只能由它代为执行。
+# 这个 fifo 是它的控制通道：写 "@off" / "@on" 即面板真正下电/上电。
+CONSOLE_FIFO = "/var/run/x8-console.fifo"
 
 IDLE_SECONDS = int(os.environ.get("X8_IDLE_SECONDS", "300"))
 POLL_INTERVAL = 1.0
@@ -76,7 +79,24 @@ class Screen:
         self.saved = read_int(BACKLIGHT, 2048) or 2048
         if self.saved <= 0:
             self.saved = 2048
-        self.on = True
+        # 若 daemon 重启时背光本来就是 0（上一次已经息屏），不能假定
+        # self.on = True，否则第一次电源键会先「再关一次」而不是点亮。
+        self.on = read_int(BACKLIGHT, 0) > 0
+        if not self.on:
+            log("started with backlight off, treating panel as off")
+
+    def console_cmd(self, cmd):
+        """Send a control command to x8-kmsg-console over its FIFO.
+
+        Returns True when the FIFO accepted the line.
+        """
+        try:
+            with open(CONSOLE_FIFO, "w") as f:
+                f.write(cmd + "\n")
+            return True
+        except OSError as e:
+            log("fifo %s failed: %s" % (cmd, e))
+            return False
 
     def off(self):
         if not self.on:
@@ -84,17 +104,25 @@ class Screen:
         cur = read_int(BACKLIGHT, 0)
         if cur and cur > 0:
             self.saved = cur
+
+        # 顺序很重要：先关背光，避免面板下电过程中闪一下；
+        # 再让 DRM 停视频流、面板进 sleep。
+        #
+        # 只关背光不等于息屏：DSI 还在推 60fps 视频流，面板的
+        # source/gate driver 仍在上电工作，功耗几乎没降。真正息屏
+        # 必须走 DPMS off —— 它会让 crtc 停、DSI 停、面板收到
+        # 0x28 Display Off 与 0x10 Enter Sleep、最后关掉 LAB/IBB。
         write_int(BACKLIGHT, 0)
-        # simple-framebuffer rejects FB_BLANK_* with EINVAL; only the
-        # backlight write above actually darkens the panel.
-        write_int(BLANK, 1)
+        self.console_cmd("@off")
         self.on = False
         log("screen off (saved brightness %d)" % self.saved)
 
     def on_(self):
         if self.on:
             return
-        write_int(BLANK, 0)
+        # 顺序反过来：先让面板亮起来（此时背光还是 0，用户看不到
+        # 面板初始化过程），再打开背光。
+        self.console_cmd("@on")
         write_int(BACKLIGHT, self.saved)
         self.on = True
         log("screen on (brightness %d)" % self.saved)

@@ -336,17 +336,28 @@ stat: flip_ok=25 setcrtc=0 fail=0 cur=1
 - 全绿 → `bytes([0x00, 0xff, 0x00, 0xff])`
 - 全蓝 → `bytes([0xff, 0x00, 0x00, 0xff])`
 
-### 7.6 `dsi_cmds2buf_tx` DMA 超时（一次）
+### 7.6 `dsi_cmds2buf_tx` DMA 超时（关屏路径，已定位）
 
-关屏路径上抓到一条：
+关屏路径上每次都会出现：
 
 ```
+msm_dsi ae94000.dsi: [drm:dsi_cmds2buf_tx] *ERROR* wait for video done timed out
 dsi_cmds2buf_tx: cmd dma tx failed, type=0x5, data0=0x28, len=4, ret=-110
+panel-boe-nt36670a ae94000.dsi.0: sending DCS SET_DISPLAY_OFF failed: -110
 ```
 
-`0x28` 是 DCS Set Display Off，`-110` 是 ETIMEDOUT。发生在
-`nt36670a_off()`。仅一次、且是关闭方向，不影响点亮。若后续出现
-开屏方向（`0x11`/`0x29`）超时，则需查 DSI 的 DMA 与 IOMMU 映射。
+**根因**：`dsi_wait4video_eng_busy()` → `dsi_wait4video_done()` 等
+`VIDEO_DONE` 中断，超时 70ms。这个中断只在视频时序引擎正在输出时
+才会来。关屏路径上时序引擎已经被停掉，中断永远不会到达，所以必然
+超时。`0x28`（DCS Set Display Off）发不出去，但面板紧接着就断电，
+屏幕本来就该黑，**功能上无害**。
+
+**为什么不影响开屏**：开屏路径上 DCS 是在视频流启动之前发的
+（`prepare` / `enable` 阶段），时序引擎状态与关屏不同。
+
+**处理**：把 `dsi_wait4video_done()` 的超时日志从 `DRM_DEV_ERROR`
+降为 `DRM_DEV_DEBUG`（`dsi_host.c:1208`）。真正的失败仍由
+`dsi_cmd_dma_tx()` 的返回值暴露，不会漏报。见 `boot.drm-6.img`。
 
 ### 7.7 `/sys/class/drm/card0-DSI-1/dpms` 是只读的
 
@@ -354,26 +365,120 @@ dsi_cmds2buf_tx: cmd dma tx failed, type=0x5, data0=0x28, len=4, ret=-110
 -r--r--r-- 1 root root 4096 ... dpms
 ```
 
-即使 root 也无法写入，因为 connector 被 fbcon 占用。要改必须有
-别的 DRM client（如 weston/modetest）接管，或先解绑 fbcon：
+即使 root 也无法写入，因为 `x8-kmsg-console` 是唯一的 DRM master。
+**解法不是去写这个文件**，而是让 master 自己执行 DPMS：给
+`x8-kmsg-console` 加了一个 fifo 命令通道（见 §7.8）。
 
-```sh
-echo 0 > /sys/class/vtconsole/vtcon1/bind
+### 7.8 DPMS 控制通道：fifo `@` 命令
+
+`x8-kmsg-console` 以 `@` 开头的行不上屏，当作控制命令：
+
+| 命令 | 动作 |
+| --- | --- |
+| `@on` | `drmModeConnectorSetProperty(DPMS, ON)` |
+| `@off` | `drmModeConnectorSetProperty(DPMS, OFF)` |
+| `@status` | 打印当前状态到 stderr |
+
+实现要点：
+
+- `dpms_prop_id` 从 connector 的 props 里按名字 `"DPMS"` 查（实测 id=2），
+  不能硬编码。
+- `flip_frame()` 在 `!panel_dpms_on` 时直接返回 -1，避免关屏后继续
+  提交 page flip。
+- 可靠观测点是 `dsi0_phy_pll_out_dsiclk/clk_enable_count`：
+  `1` = panel on，`0` = panel off。
+- 对应的 crtc 状态：off 后 `crtc[67] enable=1 active=0`。
+
+`/sys/class/graphics/fb0/blank` 对 `msmdrmfb` **无效**（写了 DSI 时钟
+不变），所以 daemon 里不要用它。
+
+### 7.9 面板四阶段拆分（关键，别拆错位置）
+
+面板驱动的 DCS 命令必须按下面这个位置放：
+
+| 阶段 | 内容 | 调用点 |
+| --- | --- | --- |
+| `.prepare` | 上电 + init sequence + Sleep Out(0x11) | `pre_enable` |
+| `.enable` | Display On(0x29) | `enable` |
+| `.disable` | Display Off(0x28) + Sleep In(0x10) | `disable` |
+| `.unprepare` | 断电 | `post_disable` |
+
+**为什么关屏命令必须放 `.disable` 而不是 `.unprepare`**：msm 的 DSI
+链路通过 `drm_bridge_connector` 驱动 `panel_bridge`，四个回调的顺序是
+`prepare → enable → disable → unprepare`。`.disable` 发生在
+`post_disable` 之前，此时视频时序引擎还在跑，`0x28` 能正常送达；
+放到 `.unprepare` 里就晚了一步，引擎已停，必然 `-ETIMEDOUT`（§7.6）。
+
+**踩过的坑**：曾以为 msm 只调 `prepare/unprepare`，把 Display On
+挪进 `prepare`、Display Off 挪进 `unprepare`。这个判断是错的——
+`dsi.c` 用 `devm_drm_of_get_bridge()` 从 DT 取到 panel bridge，
+四个回调都会被调。误判会导致关屏出现
+`Skipping disable of already disabled panel`。
+
+**`Skipping disable of already disabled panel` 的真正成因**：不是拆分
+本身的 bug，而是 `enable` 阶段的 commit 因 vblank 超时失败（§7.10）
+后原子回滚，`panel->enabled` 停在 false。vblank 修复后该日志消失，
+实测 10 轮 DPMS off/on 为 0 次。
+
+### 7.10 `dpu_encoder_phys_vid` vblank timeout（开屏首帧）
+
+只在开屏（`@on`）路径出现，关屏干净：
+
 ```
+[drm:dpu_encoder_phys_vid_wait_for_commit_done:545] [dpu error]vblank timeout: 40000800
+wait for commit done returned -110
+```
+
+**根因**：`wait_for_commit_done()` 轮询 `CTL_FLUSH` 是否清零，清零靠
+vblank 中断。硬编码 50ms 预算比一帧（16.7ms）余量不足，开屏首帧尤其
+容易踩到。
+
+**两次尝试**：
+
+1. ❌ 用 `enable_state == DPU_ENC_ENABLING` 判断首帧——无效。
+   `dpu_encoder_phys_vid_handle_post_kickoff()` 在 kickoff 后**立刻**
+   把状态置成 `DPU_ENC_ENABLED`，等超时时早就不是 ENABLING 了。
+2. ✅ 预算改 `msecs_to_jiffies(KICKOFF_TIMEOUT_MS)`（84ms，5 帧），
+   超时后检查 crtc 状态：若 `active_changed` 或
+   `!drm_atomic_crtc_effectively_active(cstate)`，判定为开屏首帧，
+   打 DEBUG 并返回 0；否则才 ERROR。
+
+注意 `phys_enc` 没有 `crtc` 字段，必须走 `phys_enc->parent->crtc`。
+
+实测 `boot.drm-6.img` 10 轮 DPMS off/on：`vblank timeout` 0 次，
+`wait for commit done` 0 次，无 kernel WARN。
+
+### 7.11 DPMS 高频开关会导致设备重启（供电不足，非软件）
+
+未插充电器时做 DPMS 快速 off/on 压测，两次导致设备自行重启
+（`up 0 min`，无 pstore/ramoops、无 panic、无 boot reason）。
+插上充电器后 5 轮 + 20 轮快速 off/on 全部稳定。
+
+**结论：供电不足**，不是软件 bug。但 `power_supply` 类完全为空
+（没有电池/充电驱动），无法从软件读供电状态。压测请插电。
 
 ---
 
-## 8. 下一步
+## 8. 状态与下一步
 
-1. **停用 `x8-kmsg-console`**，让 fbcon 独占 DRM，避免双写冲突
-2. **验证彩色输出正确性**：用 XR24 写入纯红/绿/蓝，确认 RGB 通道
-   顺序没有颠倒（写入 `00 00 ff ff` 应显示红色）
-3. **接上 weston 或 kmscube**，验证 page flip / vsync 路径
-4. **息屏逻辑要改**：`x8-screenctl` 现在只写背光，DRM 有了之后
-   应该走 `DPMS off`（真正的面板下电）+ 背光，才是完整息屏
-5. **ESD 恢复**：读 0x0A 期望 0x9C，掉线时重新初始化
-6. **刷新率/DSI 参数复核**：当前 160923 kHz / hfp50 hpw1 hbp50 /
-   vfp16 vpw1 vbp34，来自 stock DT，显示正常但未做抖动/撕裂测试
+**已完成**：显示链路、控制台闪烁修复、DPMS 息屏、亮度调节、
+vblank timeout 修复、面板四阶段拆分。
+
+**剩余**：
+
+1. **ESD 恢复未实现**。`drm_panel_funcs` 里没有 ESD 回调。方案：
+   面板驱动加 delayed work 轮询 DCS `0x0A`（期望 `0x9C`），失配时
+   重发 init sequence + Display On。前提是先验证 DCS read 在
+   video mode 下可用（缺 debugfs 钩子，尚未验证）。
+2. **清理调试日志**：`dsi_host.c:364/378/1714`、`msm_drv.c:175`、
+   `dpu_kms.c:1436/1443`、`msm_mdss.c:253/330` 有一批
+   `pr_info("MSM-DBG: ...")`；另有 `X8PROBE: mmio_read off=0x...`
+   大量刷屏。
+3. **`qcom-wled.c` 的 `wled_ovp_work` WARN**（每次背光 0↔非0 触发
+   `Unbalanced enable for IRQ 107`），无害但应修。
+4. **刷新率/DSI 参数复核**：当前 160923 kHz / hfp50 hpw1 hbp50 /
+   vfp16 vpw1 vbp34，来自 stock DT，显示正常但未做抖动/撕裂测试。
+5. **接 weston/kmscube** 验证 page flip / vsync 完整路径。
 
 ---
 
