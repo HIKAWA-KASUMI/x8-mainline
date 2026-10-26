@@ -1,5 +1,16 @@
+# build output
+out/
 *.o
-*.ko
-*.tmp
-*.b64
+*.ko.cmd
+*.mod
+modules.order
+Module.symvers
+
+# extracted / temporary
+/tmp/
+*.rej
+*.orig
+
+# python
 __pycache__/
+*.pyc

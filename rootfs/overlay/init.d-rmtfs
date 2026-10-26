@@ -13,10 +13,16 @@ depend() {
 }
 
 start_pre() {
+	# eMMC enumeration order is not stable on this board (observed both
+	# mmcblk0 and mmcblk1 for the same physical device), so the firmware
+	# partition is resolved by label first and only then by enumeration.
 	mountpoint -q /firmware || {
 		mkdir -p /firmware
-		mount -o ro /dev/mmcblk1p21 /firmware 2>/dev/null ||
-		mount -o ro /dev/mmcblk0p21 /firmware 2>/dev/null
+		for p in $(blkid -t LABEL=modem -o device 2>/dev/null) \
+		         /dev/mmcblk1p21 /dev/mmcblk0p21; do
+			[ -b "$p" ] || continue
+			mount -o ro "$p" /firmware 2>/dev/null && break
+		done
 	}
 
 	i=0

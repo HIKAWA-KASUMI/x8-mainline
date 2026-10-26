@@ -1,9 +1,21 @@
 # Meizu X8 (m1852) — mainline Linux bring-up
 
-Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作记录，
-重点是从零打通 **WCN3990 WiFi**，直到冷启动全自动联网。
+Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作记录。
 
-> **状态：WiFi 已完全工作。** 从 fastboot 刷机到 `ping 1.1.1.1` 成功，全程无需手动干预。
+目前在这棵 7.1.3-sdm670 树上**实测可用**的子系统：
+
+| 子系统 | 状态 | 说明 |
+|---|---|---|
+| 启动 / rootfs | 可用 | eMMC p69, ext4, OpenRC |
+| USB NCM + SSH + telnet | 可用 | `172.16.42.1` |
+| **WiFi (WCN3990 / ath10k)** | **冷启动全自动** | wlan0 → DHCP → 联网，无需人工 |
+| modem remoteproc (MSS) | 可用 | `remoteproc0` running |
+| 显示 (simpledrm / DRM) | 可用（手动加载模块） | `card0`, 1080x2220@60, weston 可跑 |
+| 触摸 (novatek nt36672a) | 可用（手动加载模块） | event1, 8 指多点 |
+| 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
+
+以下仍未打通，原因见文末「未完成」：msm 真显示栈（DPU/DSI）、蓝牙
+（加载即 900e 硬复位）、音频（ADSP）、电池充电、GPU。
 
 ```
 $ cat /sys/class/remoteproc/remoteproc0/state
@@ -22,15 +34,19 @@ $ ping -c2 1.1.1.1
 
 ## 仓库用途
 
-这个仓库的目的很直接：**如果本机构建环境丢失，可以从这里完整重建可用的 boot.img。**
+这个仓库的目的很直接：**如果本机构建环境丢失，可以从这里完整重建设备。**
 
-因此包含三层：
+四层内容：
 
-1. **源码补丁**（`kernel/patches/`）— 20 个 patch，可从上游 tag 复现出完全一致的内核源码树
-2. **完整配置**（`kernel/config/x8-full.config`）— 8499 行的内核 `.config`
-3. **initrd 与 rootfs 服务**（`initrd/`, `rootfs/overlay/`）— 固件 staging 与开机自启逻辑
+1. **源码补丁**（`kernel/patches/`）— 20 个 patch，覆盖设备树、ath10k WiFi、
+   QMI/SCM/SMMU、显示与触摸所需的一切内核侧改动
+2. **完整配置**（`kernel/config/x8-full.config`）— 8502 行内核 `.config`，
+   WiFi 链全内建，DRM/simpledrm 与触摸为模块
+3. **initrd 与 rootfs 服务**（`initrd/`, `rootfs/overlay/`）— 固件 staging 与开机自启
+4. **显示/触摸模块包**（`modules/display-touch/`）— 预构建 `.ko` 与加载脚本，
+   免去重新编译即可用
 
-文档（`docs/FINAL_ARCHIVE.md`）记录了每个根因是怎么被发现和修复的，共 51 节。
+文档（`docs/FINAL_ARCHIVE.md`）记录了 WiFi 攻关的每个根因，共 51 节。
 
 ---
 
@@ -45,6 +61,8 @@ $ ping -c2 1.1.1.1
 | eMMC | 58.2 GiB, 69 分区 |
 | rootfs | ext4, `UUID=9ad433f1-d3e8-40b0-9825-d8033ae9ff21` (p69) |
 | 固件分区 | vfat, `LABEL=modem` (p21) |
+| 屏幕 | 1080x2220, BOE NT36670A, DSI |
+| 触摸 | Novatek NT36672A, i2c-gpio (SCL=GPIO7, SDA=GPIO6, addr 0x01) |
 
 ---
 
@@ -101,6 +119,9 @@ grep -E '^CONFIG_(QCOM_Q6V5_MSS|RPMSG_QCOM_GLINK_SMEM|QRTR|QRTR_SMD|QCOM_SYSMON|
 make ARCH=arm64 LLVM=1 HOSTCC=gcc -j$(nproc) Image
 make ARCH=arm64 LLVM=1 HOSTCC=gcc qcom/sdm710-meizu-x8.dtb
 gzip -kf -1 arch/arm64/boot/Image
+
+# 显示/触摸是模块，需要一并编译
+make ARCH=arm64 LLVM=1 HOSTCC=gcc -j$(nproc) modules
 ```
 
 ### 5. 打包 boot.img
@@ -118,6 +139,17 @@ earlycon=ramcon,0x17df00000,64K console=ramcon0" \
   --out boot.img
 ```
 
+> `--dts` 必须显式传工作树里的 `.dts`。`build-boot-fast.sh` 的默认路径指向
+> 一份更旧的副本，不传会打包出落后的 DTB。
+
+`scripts/build.sh` 把上面 4–5 步串起来，并额外产出一个可直接上机的模块包：
+
+```bash
+./scripts/build.sh /path/to/linux out/
+# out/boot.img
+# out/display-touch-modules.tar.gz
+```
+
 ### 6. 刷入
 
 ```bash
@@ -133,18 +165,20 @@ python3 scripts/fbflash.py boot boot.img
 
 | Patch | 内容 |
 |---|---|
-| `01-sdm710-meizu-x8.dts` | 设备树：USB iommus、modem.mdt、触摸屏、面板等 |
-| `02-sdm670.dtsi` | SoC 级 DTS 修正 |
-| `03-snoc.c` / `04-snoc.h` | **ath10k WCN3990 平台数据（核心）** |
-| `05-qmi.c` / `06-qmi.h` | **ath10k QMI 通信（核心）** |
+| `01-sdm710-meizu-x8.dts` | 设备树主文件：memory 六段硬编码、USB iommus、MSS 固件名、**触摸屏（SCL/SDA/地址/极性）**、面板与 LCDB、simpledrm 的 fb_mem 保留区 |
+| `02-sdm670.dtsi` | SoC 级 DTS：WiFi 节点 iommus 与 MSA 内存 |
+| `03-snoc.c` / `04-snoc.h` | **ath10k WCN3990 平台数据（WiFi 核心）** |
+| `05-qmi.c` / `06-qmi.h` | **ath10k QMI 通信（WiFi 核心）** |
 | `07-qmi_interface.c` | QMI 接口修正 |
 | `08-gpi.c` | GENI I2C 修复（触摸屏必需） |
-| `09-qcom_scm.c` | SCM 调用修正 |
+| `09-qcom_scm.c` | SCM 调用修正（MSA 属主变更） |
 | `10-arm-smmu.c` / `11-arm-smmu-qcom.c` | SMMU 修正 |
-| `12-ramcon.c` | RAM console（早期调试用） |
+| `12-ramcon.c` | RAM console（早期启动调试通道） |
 | `13-msm-poweroff.c` | 关机/重启 |
-| `14`–`19` | DRM/DSI/DPU/面板（显示） |
-| `20-Makefile` | 版本标识 |
+| `14`–`17` | msm DRM/DSI/DPU（当前未启用，保留存档） |
+| `18-panel-boe-nt36670a.c` | 面板驱动（BOE NT36670A） |
+| `19-simpledrm.c` | **simpledrm 驱动改名，避免与简单帧缓冲冲突（显示必需）** |
+| `20-Makefile` | clang 自动变量初始化参数兼容 |
 
 ### initrd（`initrd/init`）
 
@@ -189,6 +223,70 @@ sudo rc-update add x8wifi default
 
 ---
 
+## 显示与触摸
+
+这两项**不是**开机自动的：相关驱动以模块形式提供，需要手动加载。
+内置的 `simplefb` 会先接管 bootloader 留下的 splash 帧缓冲；加载模块后
+交棒给 DRM 的 `simpledrm`，此后 `/dev/dri/card0` 可用。
+
+预构建包在 `modules/display-touch/`：
+
+```bash
+# 设备上执行（/tmp 空间有限时用 tmpfs）
+mkdir -p /mnt/mods && mount -t tmpfs -o size=250M tmpfs /mnt/mods
+tar xzf simplefb-modules.tar.gz -C /mnt/mods
+sh /mnt/mods/load-simpledrm.sh /mnt/mods
+```
+
+期望结果：
+
+```bash
+ls /sys/class/drm/          # card0
+dmesg | grep simpledrm      # Initialized simpledrm 1.0.0
+cat /proc/bus/input/devices # nt36672a-ts, event1
+```
+
+weston（需 `user` 在 `seat` 组）：
+
+```bash
+export XDG_RUNTIME_DIR=/tmp/xdg && mkdir -p $XDG_RUNTIME_DIR && chmod 700 $XDG_RUNTIME_DIR
+weston --backend=drm --renderer=pixman --shell=kiosk --socket=wl-kiosk
+```
+
+### 为什么不用 msm 显示栈
+
+`msm`（MDSS/DPU/DSI）probe 全部成功，但约 1 秒后 SoC **静默硬复位**，
+没有 oops、没有 panic 记录（`panic=0` 下 WDT 也没留下日志）。给
+mdss/dpu/dsi 的 `runtime_suspend` 返回 `-EBUSY` 规避 genpd 掉电无效，
+崩溃点只是漂移到 dsi suspend 之后，说明不是 GDSC 掉电单一原因。
+在拿到显示 SMMU/TZ 的直接证据前，`msm` 路线搁置存档。
+
+### simpledrm 的三个前置条件（缺一不可）
+
+1. `/memory` **不得**覆盖 splash 区 `0x9c000000..0x9e400000`，
+   否则 `ioremap` 返回 `-12`（内核拒绝映射 System RAM）。
+   DTS 里第 5 段已截到 `0x9c000000` 为止。
+2. 必须有 `fb_mem` 的 `no-map` 保留区（`0x9c000000/0x2400000`）。
+3. simpledrm 的 platform driver 名必须与 fbdev 的 `simplefb` **不同**，
+   否则报 `Driver 'simple-framebuffer' is already registered`。
+   这就是 patch 19 把 `.name` 改成 `"simpledrm"` 的原因
+   （`of_match` 仍按 `compatible` 匹配，不影响绑定）。
+
+### 触摸的三处叠加错误
+
+排查顺序即修复顺序，每一处单独都足以让 probe 失败（`-6`，i2c 无 ACK）：
+
+| # | 错误 | 正确值 |
+|---|---|---|
+| 1 | reset 极性写成 `GPIO_ACTIVE_HIGH` | **`GPIO_ACTIVE_LOW`**（驱动把值 1 当"处于复位"，与厂商驱动语义相反） |
+| 2 | 从机地址 `<0x62>` | **`<0x01>`**（0x62 是厂商命令地址，芯片在这条总线上应 0x01） |
+| 3 | `scl=GPIO6, sda=GPIO7` | **`scl=GPIO7, sda=GPIO6`**（厂商 qup9 实际 SDA 在低脚） |
+
+修复后 `nt36672a-ts` 正常注册，实测 17011 个事件、8 指同时、覆盖全屏。
+
+
+---
+
 ## 十一个坑
 
 按发现顺序，每一个都曾让 WiFi 完全不可用。
@@ -223,15 +321,37 @@ sudo rc-update add x8wifi default
 
 ```
 kernel/patches/     20 个内核源码 patch（可重放，已验证逐字节一致）
-kernel/config/      x8-full.config（8499 行完整配置）
+kernel/config/      x8-full.config（8502 行完整配置）
 initrd/init         打补丁的 initrd 主脚本（源码）
 initrd/init_functions.sh  postmarketOS initrd 函数库（源码）
 initrd/*.img        预构建 initrd
 rootfs/overlay/     OpenRC 服务与 bringup 脚本（源码）
+modules/display-touch/  显示 + 触摸的预构建 .ko 与加载脚本
 scripts/            构建、刷机、调试工具
 release/            预构建 boot.img + 校验和
 docs/               WiFi 完整攻关档案（51 节）
 ```
+
+---
+
+## 未完成
+
+以下子系统在 mainline 上**不可用**，记录原因以免重复劳动：
+
+| 子系统 | 状态 | 已确认的事实 |
+|---|---|---|
+| msm 显示栈 | ❌ 搁置 | MDSS/DPU/DSI probe 成功，~1s 后静默硬复位；非 GDSC 单因，疑 SMMU/TZ |
+| 蓝牙 (hci_qca) | ❌ 阻塞 | 加载 `hci_uart`/`btqca` 即触发 `05c6:900e` 硬复位；崩溃点未隔离（`ecc`/`ecdh` 或 serdev probe） |
+| 音频 | ❌ 未启用 | 驱动与 binding 均在树内，DTS 仍是旧的 WCD9341/SLIM 接线，待改为 PM660L 内部 codec + INT3_MI2S |
+| 电池 / 充电 | ❌ 未验证 | DTS 已挂 FG 与 SMB1355，未做电源子系统实测 |
+| GPU (Adreno 616) | ❌ 未启用 | `&gpu status="disabled"`；固件（a615_zap、a630_sqe/gmu）齐备 |
+| Venus 视频 | ❌ 未验证 | DTS 已 `okay`，未做 v4l2 回环 |
+| IPA | ❌ 未验证 | DTS 已 `okay` |
+| 传感器 / GPS / 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
+
+> 蓝牙的 `900e` 是 Qualcomm ramdump 模式。该平台 **warm reset 不保持 DDR**
+> （XBL 重训 DRAM），因此 pstore/ramoops 在本机物理失效，崩溃日志无法取回。
+> 只能靠隔离实验（逐级加载、DTB 里单独 disable 节点）定位。
 
 ---
 
@@ -250,6 +370,9 @@ python3 scripts/fbflash.py boot boot.img
 
 > ⚠️ **不要用 `fastboot oem edl`。** 返回 OKAY 后设备会从 USB 消失，
 > 必须长按电源 10s 才能恢复。
+
+> 主机侧 USB 网卡名每次枚举都会变，但设备 IP 固定 `172.16.42.1`，
+> 主机侧配 `172.16.42.2/24` 即可。
 
 ---
 
