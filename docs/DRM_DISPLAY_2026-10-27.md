@@ -448,7 +448,20 @@ vblank 中断。硬编码 50ms 预算比一帧（16.7ms）余量不足，开屏�
 实测 `boot.drm-6.img` 10 轮 DPMS off/on：`vblank timeout` 0 次，
 `wait for commit done` 0 次，无 kernel WARN。
 
-### 7.11 DPMS 高频开关会导致设备重启（供电不足，非软件）
+### 7.11 `x8-screenctl` 必须区分 daemon 与单次命令
+
+最初 `main()` 不解析参数，`x8-screenctl off` 会**再启动一个 daemon
+实例**。多实例各自跟踪 `self.on`、互相抢背光和 DPMS，行为和日志都
+不可预测（实测出现 5 个实例）。
+
+修法：`__main__` 里看 `sys.argv`——有参数走 `run_once()`
+（`off`/`on`/`toggle`/`status`），无参数才进 `main()` 当 daemon。
+`status` 分支同时打印 `dsi_clk`，便于脚本判定面板真实状态。
+
+单实例检查不要用 `pgrep -f`（会匹配到自己的 SSH 命令行），用
+`ps -A -o pid,args | awk '/^ *[0-9]+ python3 \/usr\/local\/bin\/x8-screenctl/'`。
+
+### 7.12 DPMS 高频开关会导致设备重启（供电不足，非软件）
 
 未插充电器时做 DPMS 快速 off/on 压测，两次导致设备自行重启
 （`up 0 min`，无 pstore/ramoops、无 panic、无 boot reason）。
