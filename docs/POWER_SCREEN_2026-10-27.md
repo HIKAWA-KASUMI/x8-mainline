@@ -340,12 +340,123 @@ echo x1 | sudo -S -p '' env X8_IDLE_SECONDS=10 /usr/local/bin/x8-screenctl
 
 ---
 
-## 8. 尚未完成
+## 8. 开机自启（已完成）
 
-- **开机自启**：daemon 目前只是手工运行，未做 OpenRC service
-  （可通过 `/etc/local.d/` 或 `rc-update` 接入）
+两个 OpenRC service 都已安装并 `rc-update add ... default`，**重启实测通过**。
+
+### 8.1 `x8-screenctl` service
+
+`scripts/screen/x8-screenctl.initd` → `/etc/init.d/x8-screenctl`
+
+```
+name="x8-screenctl"
+command="/usr/local/bin/x8-screenctl"
+command_background=true
+pidfile="/run/x8-screenctl.pid"
+depend() { after localmount; use dbus; }
+```
+
+```bash
+rc-update add x8-screenctl default
+rc-service x8-screenctl start
+```
+
+### 8.2 Bluetooth service 与 privacy 时序
+
+`scripts/bt/bluetooth.initd` → `/etc/init.d/bluetooth`
+
+**这是本次的关键修复。** 原 service 只有 `command=bluetoothd`，但
+`hci_uart_qca` 会在内核启动时就把 `hci0` 拉起来。控制器已 up 时
+`bluetoothd` 发 `SET_PRIVACY` 会被 `net/bluetooth/mgmt.c:set_privacy()`
+以 `MGMT_STATUS_REJECTED (0x0b)` 拒绝，导致 privacy 能力没设置成功，
+LE 对端的 RPA 无法解析，配对握手结束在 `disconnected reason 0`，
+`Pairing successful` 永不出现。
+
+所以 service 加了 `start_pre()`：
+
+```sh
+SERDEV=/sys/bus/serial/drivers/hci_uart_qca
+SERDEV_DEV=serial0-0
+
+reset_controller() {
+	[ -e "$SERDEV/unbind" ] || return 0
+	if [ -e "$SERDEV/$SERDEV_DEV" ]; then
+		ebegin "Resetting Bluetooth controller (unbind)"
+		echo "$SERDEV_DEV" > "$SERDEV/unbind"
+		eend $?
+		sleep 2
+	fi
+	ebegin "Rebinding Bluetooth controller (firmware reload)"
+	echo "$SERDEV_DEV" > "$SERDEV/bind"
+	eend $?
+	# btqca 要下 crbtfw21.tlv + crnv21.bin，实测 ~8s
+	local i=0
+	while [ $i -lt 40 ]; do
+		[ -e /sys/class/bluetooth/hci0 ] && break
+		sleep 0.5
+		i=$((i + 1))
+	done
+	sleep 5
+}
+
+start_pre() {
+	rfkill unblock bluetooth 2>/dev/null || true
+	reset_controller
+}
+```
+
+`depend()` 里补了 `provide bluetooth`，`start_pre` 之前先 `rfkill unblock`
+（开机时 `hci0` 常常是 soft-blocked）。
+
+副作用（正面的）：unbind/bind 会让 `btqca` 重新下载固件，这同时清掉了
+「LE scan enabled」残留状态。若用户态扫描进程被 `kill -9`，控制器会停在
+「正在扫描」，下一次 `StartDiscovery` 返回 `MGMT_STATUS_BUSY (0x0a)`，
+`bluetoothctl` 只显示无意义的 `InProgress`。reset 是唯一清它的办法。
+
+### 8.3 重启实测
+
+```
+$ uptime
+0 min
+
+$ ps -A | grep -E "supervise-daemon bluetooth|/usr/lib/bluetooth/bluetoothd"
+7103 root  supervise-daemon bluetooth --start --pidfile /run/bluetoothd.pid ...
+7104 root  /usr/lib/bluetooth/bluetoothd
+
+$ ps -A | grep x8-screenctl
+7505 root  python3 /usr/local/bin/x8-screenctl
+
+$ bluetoothctl show
+Controller 5C:E0:C4:02:6C:D8 (public)
+	Powered: yes
+```
+
+daemon 日志（`1970-01-01` 时间戳 = 开机时 RTC 尚未同步）：
+
+```
+08:00:41 watched event0..3 (pwrkey/resin/ts/gpio-keys), started: idle=300s
+08:00:47 watching /dev/input/event4 (BT5.2 Mouse)
+08:00:47 watching /dev/input/event5 (BT5.2 Mouse Keyboard)
+```
+
+**鼠标在开机 6 秒后自动重连成功**，无需人工干预。
+`bluetoothctl devices` 里 4 条配对记录（3 个鼠标地址 + 1 个键盘）都保留。
+
+---
+
+## 9. 尚未完成
+
 - **亮度可调**：目前固定保存/恢复 `2048`，没有接用户选择的亮度值
 - **`CONFIG_RTC_DRV_PM8XXX`** 仍为 `not set`，RTC 与定时唤醒不可用
-- **蓝牙开机自启**：`/etc/init.d/bluetooth` 尚未 `rc-update add`，
-  且缺少 `start_pre()` 的 unbind/bind 复位（隐私时序问题，
-  详见 `BT_HID_PAIRING_2026-10-27.md`）
+- **`wled_ovp_work` 的 `Unbalanced enable for IRQ 107` WARN**：
+  每次背光在 0/非0 之间切换都会触发一次。原因是
+  `drivers/video/backlight/qcom-wled.c:300 wled_module_enable()` 里
+  `schedule_delayed_work(&wled->ovp_work, HZ/100)` 与
+  `cancel_delayed_work_sync()` 的配对有竞态：work 被重复调度时会
+  `enable_irq()` 两次。**功能无影响**（IRQ 仍可用），但会往 dmesg
+  写一条 WARN。属上游驱动缺陷，未修。
+- 旧的 `/root/bt/bt-up.sh` + `btattach-qca.py` 是 **`hci_uart_qca` 之前的
+  遗留方案**（手动 btattach + 硬编码 `BT_BDADDR=00:07:64:21:90:39`），
+  已被 DTS `local-bd-address` + 内核驱动取代，`21-bt.start.disabled`
+  保持禁用状态即可，不要启用。
+

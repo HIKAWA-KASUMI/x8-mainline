@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+# Idle screen-off + power-key backlight toggle for the Meizu X8.
+#
+# The display stack is simple-framebuffer (no /dev/dri), so kernel console
+# blanking cannot touch the backlight: drm_panel_disable -> backlight_disable
+# is unreachable and /sys/class/graphics/fb0/blank returns EINVAL.  Only
+# /sys/class/backlight/backlight/brightness actually darkens the panel,
+# which is why this runs in userspace.
+#
+# No suspend here on purpose: writing "mem" to /sys/power/state enters
+# s2idle and the device becomes unreachable (no backlight, no SSH, no
+# fastboot) with no RTC safety net.  See docs/POWER_SCREEN_2026-10-27.md.
+
+name="x8-screenctl"
+description="Idle backlight-off and power-key toggle"
+
+command="/usr/local/bin/x8-screenctl"
+command_background=true
+pidfile="/run/x8-screenctl.pid"
+command_args=""
+
+depend() {
+	after localmount
+	use dbus
+}
+
+start_pre() {
+	# Keep the console awake so its own blanker never fights this daemon.
+	# (The VT blanker only paints black here; it cannot dim the panel.)
+	true
+}

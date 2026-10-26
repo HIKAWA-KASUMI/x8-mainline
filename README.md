@@ -12,9 +12,9 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | modem remoteproc (MSS) | 可用 | `remoteproc0` running |
 | 显示 | 可用 | `simple-framebuffer` 1080x2220，无 `/dev/dri` |
 | 触摸 (novatek nt36672a) | **内建** | `event2`, 多点，开机即用 |
-| 蓝牙 (WCN3990) | **内建** | `hci0`, BLE HID 鼠标/键盘已验证 |
+| 蓝牙 (WCN3990) | **内建 + 开机自启** | `hci0`, BLE HID 鼠标/键盘已验证 |
 | 电源键 / 音量键 | **内建** | `pm8941_pwrkey` + `pm8941_resin` + `gpio-keys` |
-| 息屏（空闲关背光） | 可用 | `scripts/screen/x8-screenctl`，300s |
+| 息屏（空闲关背光） | **开机自启** | `x8-screenctl` service，300s，电源键切换 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
 
 以下仍未打通，原因见文末「未完成」：msm 真显示栈（DPU/DSI）、音频
@@ -216,6 +216,9 @@ python3 scripts/fbflash.py boot boot.img
 | `rmtfs-start.sh` | `/usr/local/bin/rmtfs-start.sh` | 挂载固件分区并 exec rmtfs |
 | `init.d-x8wifi` | `/etc/init.d/x8wifi` | `need rmtfs`，启动 MSS |
 | `x8wifi-up.sh` | `/usr/local/bin/x8wifi-up.sh` | 幂等 bringup：挂固件 → 等 QRTR → 起 MSS → 等 wlan0 |
+| `init.d-bluetooth` | `/etc/init.d/bluetooth` | 启动 `bluetoothd`；`start_pre()` 先 unbind/bind 复位控制器 |
+| `init.d-x8-screenctl` | `/etc/init.d/x8-screenctl` | 空闲息屏 + 电源键切换背光 |
+| `x8-screenctl` | `/usr/local/bin/x8-screenctl` | 上述 service 的 Python daemon |
 
 安装：
 
@@ -224,9 +227,20 @@ sudo install -m 755 rootfs/overlay/init.d-rmtfs    /etc/init.d/rmtfs
 sudo install -m 755 rootfs/overlay/rmtfs-start.sh  /usr/local/bin/rmtfs-start.sh
 sudo install -m 755 rootfs/overlay/init.d-x8wifi   /etc/init.d/x8wifi
 sudo install -m 755 rootfs/overlay/x8wifi-up.sh    /usr/local/bin/x8wifi-up.sh
+sudo install -m 755 rootfs/overlay/init.d-bluetooth /etc/init.d/bluetooth
+sudo install -m 755 rootfs/overlay/init.d-x8-screenctl /etc/init.d/x8-screenctl
+sudo install -m 755 rootfs/overlay/x8-screenctl    /usr/local/bin/x8-screenctl
 sudo rc-update add rmtfs default
 sudo rc-update add x8wifi default
+sudo rc-update add bluetooth default
+sudo rc-update add x8-screenctl default
 ```
+
+> **`init.d-bluetooth` 的 `start_pre()` 不能删。** 内核的 `hci_uart_qca`
+> 一定会在用户态启动前把 `hci0` 拉起来；控制器已 up 时 `bluetoothd` 的
+> `SET_PRIVACY` 会被内核以 `MGMT_STATUS_REJECTED` 拒绝，导致 BLE 配对
+> 永远停在 `disconnected reason 0`。unbind/bind 让控制器回到 down 并重新
+> 下载固件，是唯一可靠的修复。详见 `docs/BT_HID_PAIRING_2026-10-27.md`。
 
 ---
 

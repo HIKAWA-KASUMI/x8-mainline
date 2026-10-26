@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""x8-screenctl - idle screen-off and power-key backlight toggle.
+
+Behaviour
+---------
+  * After IDLE_SECONDS with no activity -> backlight off (processes keep
+    running, SSH stays connected).
+  * "Activity" = any key event on a watched evdev node, or any change of the
+    console text (detected by sampling /dev/vcs).
+  * Short press of POWER while off -> backlight on.
+  * Short press of POWER while on  -> backlight off.
+
+Deliberately NOT implemented: system suspend.  Writing "mem" to
+/sys/power/state on this platform enters s2idle and the device has been
+observed to become unreachable (no backlight, no SSH, no fastboot) until a
+forced power cycle.  Keep this daemon free of any suspend path.
+
+Pure stdlib: evdev is decoded with struct, console activity uses /dev/vcs.
+"""
+import errno
+import glob
+import os
+import select
+import struct
+import sys
+import time
+
+BACKLIGHT = "/sys/class/backlight/backlight/brightness"
+BLANK = "/sys/class/graphics/fb0/blank"
+LOG = "/var/log/x8-screenctl.log"
+
+IDLE_SECONDS = int(os.environ.get("X8_IDLE_SECONDS", "300"))
+POLL_INTERVAL = 1.0
+
+# linux/input-event-codes.h
+EV_KEY = 0x01
+KEY_POWER = 116
+KEY_PRESS = 1
+INPUT_EVENT_FMT = "llHHi"    # 64-bit timeval: sec, usec, type, code, value
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+
+
+def log(msg):
+    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
+    try:
+        with open(LOG, "a") as f:
+            f.write(line)
+    except OSError:
+        pass
+    sys.stderr.write(line)
+    sys.stderr.flush()
+
+
+def read_int(path, default=None):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return default
+
+
+def write_int(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write("%d\n" % value)
+        return True
+    except OSError as e:
+        log("write %s=%d failed: %s" % (path, value, e))
+        return False
+
+
+class Screen:
+    """Owns the backlight and tracks on/off state."""
+
+    def __init__(self):
+        self.saved = read_int(BACKLIGHT, 2048) or 2048
+        if self.saved <= 0:
+            self.saved = 2048
+        self.on = True
+
+    def off(self):
+        if not self.on:
+            return
+        cur = read_int(BACKLIGHT, 0)
+        if cur and cur > 0:
+            self.saved = cur
+        write_int(BACKLIGHT, 0)
+        # simple-framebuffer rejects FB_BLANK_* with EINVAL; only the
+        # backlight write above actually darkens the panel.
+        write_int(BLANK, 1)
+        self.on = False
+        log("screen off (saved brightness %d)" % self.saved)
+
+    def on_(self):
+        if self.on:
+            return
+        write_int(BLANK, 0)
+        write_int(BACKLIGHT, self.saved)
+        self.on = True
+        log("screen on (brightness %d)" % self.saved)
+
+    def toggle(self):
+        if self.on:
+            self.off()
+        else:
+            self.on_()
+
+
+class InputWatcher:
+    """Watches every evdev node whose device name is interesting."""
+
+    WANTED = ("gpio-keys", "pm8941_pwrkey", "pm8941_resin", "nt36672a",
+              "BT5.2 Mouse", "DELUX")
+
+    def __init__(self):
+        self.fds = {}
+        self.refresh()
+
+    def _name(self, path):
+        name_path = os.path.join(
+            path.replace("/dev/input/", "/sys/class/input/"), "device", "name")
+        try:
+            with open(name_path) as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    def refresh(self):
+        for path in sorted(glob.glob("/dev/input/event*")):
+            try:
+                idx = int(path.rsplit("event", 1)[1])
+            except ValueError:
+                continue
+            if idx in self.fds:
+                continue
+            name = self._name(path)
+            if name is None:
+                continue
+            if not any(w.lower() in name.lower() for w in self.WANTED):
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            self.fds[idx] = (fd, name, path)
+            log("watching %s (%s)" % (path, name))
+
+    def events(self, timeout):
+        """Return list of (code, value, name) seen within timeout."""
+        self.refresh()
+        if not self.fds:
+            time.sleep(timeout)
+            return []
+        rlist = [fd for fd, _, _ in self.fds.values()]
+        try:
+            ready, _, _ = select.select(rlist, [], [], timeout)
+        except OSError:
+            return []
+        out = []
+        by_fd = {fd: (name, path) for fd, name, path in self.fds.values()}
+        for fd in ready:
+            name, path = by_fd[fd]
+            while True:
+                try:
+                    data = os.read(fd, INPUT_EVENT_SIZE * 64)
+                except OSError as e:
+                    if e.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        break
+                    os.close(fd)
+                    for k, v in list(self.fds.items()):
+                        if v[0] == fd:
+                            del self.fds[k]
+                    log("dropped %s (%s)" % (path, e))
+                    break
+                if not data:
+                    break
+                for off in range(0, len(data) - INPUT_EVENT_SIZE + 1,
+                                 INPUT_EVENT_SIZE):
+                    _, _, etype, code, value = struct.unpack_from(
+                        INPUT_EVENT_FMT, data, off)
+                    if etype == EV_KEY:
+                        out.append((code, value, name))
+                if len(data) < INPUT_EVENT_SIZE * 64:
+                    break
+        return out
+
+
+class ConsoleActivity:
+    """Detects console output by sampling /dev/vcs (text snapshot)."""
+
+    def __init__(self):
+        self.last = self._snapshot()
+
+    def _snapshot(self):
+        try:
+            with open("/dev/vcs", "rb") as f:
+                return f.read()
+        except OSError:
+            return b""
+
+    def changed(self):
+        cur = self._snapshot()
+        if cur != self.last:
+            self.last = cur
+            return True
+        return False
+
+
+def main():
+    screen = Screen()
+    watcher = InputWatcher()
+    console = ConsoleActivity()
+    last_activity = time.monotonic()
+    log("started: idle=%ds" % IDLE_SECONDS)
+
+    while True:
+        events = watcher.events(POLL_INTERVAL)
+        now = time.monotonic()
+
+        if console.changed():
+            last_activity = now
+
+        for code, value, name in events:
+            last_activity = now
+            if value == KEY_PRESS and code == KEY_POWER:
+                screen.toggle()
+
+        if screen.on and (now - last_activity) >= IDLE_SECONDS:
+            screen.off()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

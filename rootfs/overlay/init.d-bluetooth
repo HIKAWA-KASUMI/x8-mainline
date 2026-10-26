@@ -1,0 +1,64 @@
+#!/sbin/openrc-run
+# Bluetooth for the Meizu X8 (WCN3990 over hci_uart_qca).
+#
+# The kernel brings hci0 up by itself as soon as hci_uart_qca binds to
+# serial0-0.  That is the problem: bluetoothd must send SET_PRIVACY while
+# the controller is still *down*, otherwise net/bluetooth/mgmt.c
+# set_privacy() returns MGMT_STATUS_REJECTED (0x0b) and the daemon never
+# learns the controller's privacy capability.  Without privacy the RPA of
+# an LE peer is not resolved, the pairing handshake ends in
+# "disconnected reason 0" and "Pairing successful" never appears.
+#
+# Rebinding the serdev driver forces the controller down and makes
+# hci_uart re-download qca/crbtfw21.tlv + qca/crnv21.bin, which also clears
+# any stale "LE scan enabled" state left behind by a killed userspace
+# scanner (that shows up as MGMT_STATUS_BUSY / InProgress on the next scan).
+#
+# So: start_pre() does unbind -> bind -> settle, and only then does the
+# bluetoothd process start.
+
+name="Bluetooth"
+description="Bluetooth subsystem (WCN3990 / hci_uart_qca)"
+
+command="/usr/lib/bluetooth/bluetoothd"
+pidfile="/run/bluetoothd.pid"
+command_background=true
+
+SERDEV=/sys/bus/serial/drivers/hci_uart_qca
+SERDEV_DEV=serial0-0
+
+depend() {
+	after coldplug udev-postmount
+	need dbus localmount hostname
+	provide bluetooth
+}
+
+reset_controller() {
+	[ -e "$SERDEV/unbind" ] || return 0
+
+	if [ -e "$SERDEV/$SERDEV_DEV" ]; then
+		ebegin "Resetting Bluetooth controller (unbind)"
+		echo "$SERDEV_DEV" > "$SERDEV/unbind"
+		eend $?
+		# Give the serdev core time to tear the hci device down.
+		sleep 2
+	fi
+
+	ebegin "Rebinding Bluetooth controller (firmware reload)"
+	echo "$SERDEV_DEV" > "$SERDEV/bind"
+	eend $?
+	# btqca needs to download crbtfw21.tlv + crnv21.bin before hci0 is
+	# usable; measured ~8s on this device.
+	local i=0
+	while [ $i -lt 40 ]; do
+		[ -e /sys/class/bluetooth/hci0 ] && break
+		sleep 0.5
+		i=$((i + 1))
+	done
+	sleep 5
+}
+
+start_pre() {
+	rfkill unblock bluetooth 2>/dev/null || true
+	reset_controller
+}
