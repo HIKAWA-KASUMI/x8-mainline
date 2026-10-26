@@ -133,7 +133,67 @@
  };
  
  &uart6 {
-@@ -938,7 +984,12 @@
+@@ -696,6 +742,29 @@
+ 		vddrf-supply = <&vreg_l6a_1p3>;
+ 		vddch0-supply = <&vreg_l19a_3p3>;
+ 		max-speed = <3200000>;
++
++		/*
++		 * Stock BD_ADDR, from the vendor property
++		 * persist.service.bdroid.bdaddr (research/stock-capture-2026-10-25).
++		 *
++		 * WHY THIS IS REQUIRED, not cosmetic:
++		 * qca_check_bdaddr() compares the address the chip reports against
++		 * the default baked into crnv21.bin[0x14] (00 07 64 21 90 39, i.e.
++		 * 39:90:21:64:07:00).  This unprovisioned unit reports exactly that
++		 * default, so btqca sets HCI_QUIRK_USE_BDADDR_PROPERTY.  Without a
++		 * local-bd-address the public address stays BDADDR_ANY and
++		 * hci_sync.c's invalid_bdaddr test never clears, leaving
++		 * HCI_UNCONFIGURED set; hci_dev_open() then returns -EOPNOTSUPP and
++		 * hci0 stays HCI_RAW.  With this property the address is valid on
++		 * the first setup, so no MGMT SET_PUBLIC_ADDRESS dance is needed.
++		 *
++		 * Byte order is little-endian, as bluetooth-controller.yaml
++		 * requires ("to assign 00:11:22:33:44:55 use [55 44 33 22 11 00]").
++		 * So the address 5c:e0:c4:02:6c:d8 is written [d8 6c 02 c4 e0 5c];
++		 * hci_dev_get_bd_addr_from_property() reads it straight into a
++		 * bdaddr_t and bacpy()s it when the broken-property quirk is unset.
++		 */
++		local-bd-address = [d8 6c 02 c4 e0 5c];
+ 	};
+ };
+ 
+@@ -774,11 +843,25 @@
+ 	status = "okay";
+ };
+ 
+-/* Backlight: PM660L WLED (stock bl_ctrl_wled, strings 1..3,
+- * downstream params: ovp-mv, ilim 970 mA, hybrid dimming @625 — left to
+- * driver defaults until the panel driver is wired up). */
++/* Backlight: PM660L WLED — stock qpnp-wled @ pm660l SID3 0xd800.
++ *
++ * qcom,enabled-strings is ZERO-BASED (binding: "strings numbered from
++ * 0 to 3").  Stock DT says qcom,led-strings-list = [00 01 02], i.e. all
++ * three strings of this 3-string panel.
++ *
++ * Previously this was <1 2 3>, which drove strings 2/3/4: string 0 was
++ * never written and string 3 does not exist on PM660L.  The visible
++ * symptom was a dim patch in one corner (unlit string 0) — fixed here.
++ *
++ * Remaining stock tunables, all equal to the driver's built-in defaults
++ * for qcom,pm660l-wled, so they are left implicit:
++ *   vref-uv 0x1f20c (127.5 mV)  ovp-mv 0x73a0 (29.6 V)
++ *   ilim-ma 0x3ca (970 mA)      switch-freq 0x320 (800 kHz)
++ *   mod-freq 0x2580 (9.6 MHz)   hyb-thres 0x271 (625)
++ *   fs-curr-ua 0x4e20 (20 mA)   dim-mode "hybrid"
++ */
+ &pm660l_wled {
+-	qcom,enabled-strings = <1 2 3>;
++	qcom,enabled-strings = <0 1 2>;
+ 	status = "okay";
+ };
+ 
+@@ -938,7 +1021,12 @@
  	 * qcom,gpio-connect = <&tlmm 80>), claimed as an interrupt below;
  	 * keeping the old pyxis "<80 5>" range would fail the pin request
  	 * (audio gap closed 2026-10-08, AUDIO_ROUTE_B risk R5 retired). */
@@ -147,7 +207,7 @@
  
  	/* GPIOs for display panel (TE 10 / reset 75, same as pyxis) */
  	panel_default: panel-default-state {
-@@ -1006,6 +1057,15 @@
+@@ -1006,6 +1094,15 @@
  		};
  	};
  
@@ -163,7 +223,7 @@
  	/* MicroSD card-detect (stock: TLMM 96) */
  	sdcard_default: sdc2-cd {
  		pins = "gpio96";
-@@ -1070,7 +1130,7 @@
+@@ -1070,7 +1167,7 @@
  &mss_pil {
  	status = "okay";
  	firmware-name = "qcom/sdm710/m1852/mba.mbn",
@@ -172,7 +232,7 @@
  };
  
  &ipa {
-@@ -1081,7 +1141,7 @@
+@@ -1081,7 +1178,7 @@
  };
  
  &gpu {
@@ -181,7 +241,7 @@
  };
  
  &gpu_zap_shader {
-@@ -1476,3 +1536,21 @@
+@@ -1476,3 +1573,21 @@
  		sarsensor_int_suspend = "/dtbo-dummy";
  	};
  };

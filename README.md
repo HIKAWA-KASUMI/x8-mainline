@@ -119,10 +119,10 @@ grep -E '^CONFIG_(QCOM_Q6V5_MSS|RPMSG_QCOM_GLINK_SMEM|QRTR|QRTR_SMD|QCOM_SYSMON|
 make ARCH=arm64 LLVM=1 HOSTCC=gcc -j$(nproc) Image
 make ARCH=arm64 LLVM=1 HOSTCC=gcc qcom/sdm710-meizu-x8.dtb
 gzip -kf -1 arch/arm64/boot/Image
-
-# 显示/触摸是模块，需要一并编译
-make ARCH=arm64 LLVM=1 HOSTCC=gcc -j$(nproc) modules
 ```
+
+显示、触摸、背光、蓝牙**全部内建**（`=y`），不再需要 `make modules`。
+WiFi 也是内建。唯一还需要模块的是 simpledrm（见 `modules/display-touch/`）。
 
 ### 5. 打包 boot.img
 
@@ -225,9 +225,47 @@ sudo rc-update add x8wifi default
 
 ## 显示与触摸
 
-这两项**不是**开机自动的：相关驱动以模块形式提供，需要手动加载。
-内置的 `simplefb` 会先接管 bootloader 留下的 splash 帧缓冲；加载模块后
-交棒给 DRM 的 `simpledrm`，此后 `/dev/dri/card0` 可用。
+**2026-10-27 起这两项已内建（`=y`），开机即用，无需加载任何模块。**
+
+历史说明：早期版本里它们是模块，需要手动 `insmod`。现在
+`CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS=y`、`CONFIG_BACKLIGHT_QCOM_WLED=y`，
+触摸在开机后自动 probe 成 `/dev/input/eventN`，背光在
+`/sys/class/backlight/backlight/`（4095 级）。
+
+内置的 `simplefb` 仍先接管 bootloader 留下的 splash 帧缓冲；
+需要 DRM 时另行加载 simpledrm 模块（`modules/display-touch/`）。
+
+### 背光：右下角暗区的根因
+
+`qcom,enabled-strings` 是 **0-based**（binding 原文 "numbered from 0 to 3"）。
+写成 `<1 2 3>` 会让驱动 `wled4_sink_config()` 算出
+`sink_en = BIT(5)|BIT(6)|BIT(7)` —— **串 0 的 sink 从未使能**，
+那一串 LED 不亮，它负责的区域就偏暗；串 3 在 PM660L 上不存在，
+但 `max_string_count=4` 所以驱动静默接受、不报错。
+原厂 DT 是 `qcom,led-strings-list = [00 01 02]`，正确写法 **`<0 1 2>`**。
+
+### 触摸实测（2026-10-27，内核 7.1.3-sdm670）
+
+| 指标 | 数值 |
+|---|---|
+| 同时触点 | **5 点**（5 个独立 slot + 7 个 tracking ID，无丢点串号） |
+| 芯片容量 | `MAX_TOUCH = 0x0a = 10`（参数块 byte 9），驱动按 10 slot 初始化 |
+| 扫描周期 p50 | **8.34–8.39 ms** |
+| 扫描周期 p99 | **8.59–8.65 ms**（抖动仅 0.3 ms） |
+| 等效扫描率 | **118 Hz**（active mode） |
+| `TRACKING_ID` → 首帧 `SYN_REPORT` | **0.00 ms** ⇒ 驱动层零额外延迟 |
+
+**用户可感知延迟上限 = 一个扫描周期 ≈ 8.4 ms**，是 NT36672A 的硬件扫描率，
+与内核/驱动无关。对照 60 Hz 屏幕帧间隔 16.7 ms，触摸比刷新快一倍。
+
+注意：本驱动**不上报 `ABS_MT_PRESSURE`**，依赖压力的应用拿不到压感。
+
+测试脚本在 `modules/display-touch/touch-helpers/`（纯标准库 Python）。
+**必须用阻塞式 `os.open()`** —— 芯片只在 `input_dev->open()` 回调
+（`nvt_ts_start`：使能 regulator + 释放复位）之后才开始上报，
+用 `O_NONBLOCK` 或 IRQ 计数为 0 时先查这一点。
+
+完整的显示/触摸攻坚记录见 `docs/DISPLAY_TOUCH_2026-10-27.md`。
 
 预构建包在 `modules/display-touch/`：
 
@@ -282,7 +320,8 @@ mdss/dpu/dsi 的 `runtime_suspend` 返回 `-EBUSY` 规避 genpd 掉电无效，
 | 2 | 从机地址 `<0x62>` | **`<0x01>`**（0x62 是厂商命令地址，芯片在这条总线上应 0x01） |
 | 3 | `scl=GPIO6, sda=GPIO7` | **`scl=GPIO7, sda=GPIO6`**（厂商 qup9 实际 SDA 在低脚） |
 
-修复后 `nt36672a-ts` 正常注册，实测 17011 个事件、8 指同时、覆盖全屏。
+修复后 `nt36672a-ts` 正常注册。早期实测 17011 个事件、8 指同时、覆盖全屏；
+2026-10-27 复测确认 5 点同时（受手指数限制），芯片自报容量 10 点。
 
 
 ---
