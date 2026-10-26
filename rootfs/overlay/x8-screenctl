@@ -31,6 +31,8 @@ LOG = "/var/log/x8-screenctl.log"
 # x8-kmsg-console 持有 DRM master，面板 DPMS 只能由它代为执行。
 # 这个 fifo 是它的控制通道：写 "@off" / "@on" 即面板真正下电/上电。
 CONSOLE_FIFO = "/var/run/x8-console.fifo"
+DSI_CLK_COUNT = ("/sys/kernel/debug/clk/"
+                 "dsi0_phy_pll_out_dsiclk/clk_enable_count")
 
 IDLE_SECONDS = int(os.environ.get("X8_IDLE_SECONDS", "300"))
 POLL_INTERVAL = 1.0
@@ -257,8 +259,45 @@ def main():
             screen.off()
 
 
+def run_once(argv):
+    """一次性命令：off / on / toggle / status。
+
+    没有这个分支时，`x8-screenctl off` 会当作 daemon 启动第二个实例，
+    多个实例会各自跟踪状态、互相抢背光和 DPMS，行为不可预测。
+    """
+    screen = Screen()
+    cmd = argv[0]
+
+    if cmd == "off":
+        screen.off()
+    elif cmd == "on":
+        screen.on_()
+    elif cmd == "toggle":
+        screen.toggle()
+    elif cmd == "status":
+        dsi = "?"
+        try:
+            with open(DSI_CLK_COUNT) as f:
+                dsi = f.read().strip()
+        except OSError:
+            pass
+        print("panel=%s backlight=%d saved=%d dsi_clk=%s" % (
+            "on" if screen.on else "off",
+            read_int(BACKLIGHT, 0), screen.saved, dsi))
+    else:
+        sys.stderr.write(
+            "usage: %s [off|on|toggle|status]\n"
+            "  (no argument: run as idle-watch daemon)\n" % argv[-1])
+        return 2
+
+    return 0
+
+
 if __name__ == "__main__":
+    args = sys.argv[1:]
     try:
+        if args:
+            sys.exit(run_once(args))
         main()
     except KeyboardInterrupt:
         pass
