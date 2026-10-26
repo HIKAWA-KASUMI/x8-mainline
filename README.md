@@ -38,6 +38,15 @@ qmicli -d qrtr://0 --nas-get-serving-system
 ```
 
 依赖 Alpine 包 `qmi-utils` + `qrtr`。内核侧无需改动（QRTR/GLINK 已内建）。
+
+**短信**：`qmicli` 没有读短信的接口，而且**没有 WMS 客户端在位时 modem 会
+直接丢弃短信**。`tools/x8-sms.c` 补上了这两块：`x8-sms list` 读 SIM 里的
+`EF_SMS`，`x8-sms watch` 常驻保持收信通道。`x8-sms` 开机自启，
+新短信写入 `/var/log/x8-sms.log`。
+
+**不要在设备上装 ModemManager**：它的 QRTR 支持只发现控制服务，看不到这颗
+modem，却仍会接管并把 operating mode 改回 `shutting-down`，导致注册丢失。
+
 详见 `docs/MODEM_SIM_2026-10-27.md`。
 
 ```

@@ -1,0 +1,33 @@
+#!/sbin/openrc-run
+# Keep a QMI WMS client attached so incoming SMS is delivered instead of
+# dropped. Without a registered client the modem leaves every SMS route at
+# "transfer-only" and the message is discarded on arrival.
+#
+# x8-sms watch prints each incoming message; output goes to
+# /var/log/x8-sms.log so messages survive a disconnect.
+#
+# This is receive-only. It never sends a message.
+
+name="x8-sms"
+description="Keep a WMS client attached and log incoming SMS"
+
+depend() {
+	need localmount
+	after x8-modem
+	use x8-modem
+}
+
+start() {
+	ebegin "Starting SMS watcher"
+	start-stop-daemon --start --background \
+		--make-pidfile --pidfile /run/x8-sms.pid \
+		--exec /bin/sh -- -c \
+		'exec /usr/local/bin/x8-sms watch >>/var/log/x8-sms.log 2>&1'
+	eend $?
+}
+
+stop() {
+	ebegin "Stopping SMS watcher"
+	start-stop-daemon --stop --pidfile /run/x8-sms.pid --retry TERM/5/KILL/5
+	eend $?
+}

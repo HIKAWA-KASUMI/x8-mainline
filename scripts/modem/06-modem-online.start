@@ -52,6 +52,17 @@ fi
 qmicli -d "$QRTR" --nas-set-system-selection-preference="lte" \
 	>/dev/null 2>&1 && log "pinned to LTE" || log "LTE pin failed (continuing)"
 
+# Route all four GSM message classes into SIM storage. The modem resets these
+# to transfer-only whenever the last WMS client goes away, and with no storage
+# the message is dropped on arrival. Setting them here means a message that
+# lands before x8-sms starts still gets stored instead of lost.
+for c in 0 1 2 3; do
+	qmicli -d "$QRTR" \
+		--wms-set-routes="type=point,class=$c,storage=uim,receipt-action=store-and-notify" \
+		>/dev/null 2>&1
+done
+log "SMS routes set to UIM storage"
+
 # Wait for registration, but don't fail the boot if the network is slow.
 i=0
 while [ $i -lt "$TIMEOUT" ]; do
