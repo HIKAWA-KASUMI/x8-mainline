@@ -17,9 +17,28 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | 息屏（DPMS + 背光） | **开机自启** | `x8-screenctl` service，300s；off=背光0+DPMS off，on=DPMS on+背光恢复 |
 | 亮度调节 | **可用** | `x8-brightness [N\|+N\|-N\|on\|off\|save]`，0–100%，持久化 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
+| **SIM 读卡 + 收信号** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM），-65 dBm |
+| 电池 / 充电（源码就绪） | **待刷验证** | `boot.power-2.img` 已含 `qcom_fg`+`qcom_smbx`+`qcom_spmi_rradc` |
 
-以下仍未打通，原因见文末「未完成」：音频（ADSP）、电池充电、GPU、
-**系统睡眠（s2idle 会变砖）**。
+以下仍未打通，原因见文末「未完成」：音频（ADSP）、GPU、
+**系统睡眠（s2idle 会变砖）**、短信/数据/通话（QMI WMS/WDS/Voice 服务已枚举，
+用户态未接）。
+
+### SIM / modem 要点
+
+modem 固件启动后默认处于 DMS `shutting-down`：**此时 UIM 可用（能读卡），
+但 NAS 永远不注册**。必须显式切 online，并且**必须 pin 到 LTE**——留自动
+模式会在首次注册后约 3 秒回翻全制式，把射频链卡死到重启为止。
+
+```sh
+qmicli -d qrtr://0 --dms-set-operating-mode=online
+qmicli -d qrtr://0 --nas-set-system-selection-preference="lte"
+qmicli -d qrtr://0 --uim-get-card-status
+qmicli -d qrtr://0 --nas-get-serving-system
+```
+
+依赖 Alpine 包 `qmi-utils` + `qrtr`。内核侧无需改动（QRTR/GLINK 已内建）。
+详见 `docs/MODEM_SIM_2026-10-27.md`。
 
 ```
 $ cat /sys/class/remoteproc/remoteproc0/state

@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+# Bring the modem online at boot (see /usr/local/bin/x8-modem-online).
+#
+# The modem firmware boots in DMS "shutting-down". UIM works in that state
+# (the card can be read) but NAS never registers. This service flips it to
+# online and pins it to LTE -- leaving it automatic makes the firmware
+# rescan all RATs ~3s after the first registration and wedge the RF chain.
+
+name="x8-modem"
+description="Bring the X8 modem online and pin it to LTE"
+
+depend() {
+	need localmount
+	after wpa_supplicant
+	provide modem
+}
+
+start() {
+	ebegin "Bringing modem online"
+	/usr/local/bin/x8-modem-online 60 &
+	eend 0
+}

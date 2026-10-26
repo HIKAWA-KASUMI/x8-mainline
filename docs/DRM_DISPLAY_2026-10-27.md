@@ -472,26 +472,178 @@ vblank 中断。硬编码 50ms 预算比一帧（16.7ms）余量不足，开屏�
 
 ---
 
+### 7.13 ESD 恢复（已实现并已证实 DCS read 可用）
+
+面板没有 ESD 回调（本内核的 `drm_panel_funcs` 里没有 `check_connected`），
+所以检测和恢复都在面板驱动内部完成。
+
+#### 7.13.1 video mode 下 DCS read 是可用的（重要结论）
+
+早期的担心是「video mode 下 DCS read 可能完全不可用」。**已实测排除**：
+
+- 手动探测 5/5 次返回有效字节
+- 连续 20/20 次轮询全部返回 `0x9C`
+
+所以 ESD 检测**不需要**退化成 TE 超时方案。
+
+#### 7.13.2 `0x0A` 的实测取值语义
+
+| 值 | 含义 | 场景 |
+| --- | --- | --- |
+| `0x9C` | Display On, Normal | 正常点亮（稳态） |
+| `0x98` | Display On + Idle 过渡态 | 约 1.2s 后自行转 `0x9C`，**不是错误** |
+| `0x0C` | Sleep IN | 关屏，或冷启动时 Sleep Out 未锁存（见 7.13.3） |
+
+因此判定逻辑必须接受 `0x9C` **和** `0x98`，只把 `0x0C` 及读取失败算作异常。
+
+#### 7.13.3 冷启动误判：`.prepare` 的 `0x11` 没有锁存
+
+这是 drm-10 上一个被 SEQ trace 抓到的真实 bug：
+
+```
+prepare 1.51s → enable 1.83s → panel attached 2.03s
+→ 10.13s 持续报 0x0C → ESD 触发恢复
+```
+
+**根因**：`.prepare` 阶段发 `0x11`（Sleep Out）时，DSI **视频流尚未启动**。
+video mode 下没有视频流，面板控制器不会锁存这条命令，于是一直到
+`.enable` 之后面板都还认为自己处于 Sleep IN。但屏幕**实际是正常显示的**
+（因为 `.enable` 里的 Display On 生效了），所以这是纯粹的误判，不是真故障。
+
+**修法**：在 `.enable` 里，`set_display_on` 之后补发一次
+`exit_sleep_mode` + 120ms + `set_display_on` + 20ms，让视频流起来后
+Sleep Out 真正锁存。
+
+```c
+/* .enable，视频流已启动之后 */
+mipi_dsi_dcs_exit_sleep_mode_multi(&ctx);
+mipi_dsi_msleep(&ctx, 120);
+mipi_dsi_dcs_set_display_on_multi(&ctx);
+mipi_dsi_msleep(&ctx, 20);
+```
+
+代价是开屏慢 140ms，换来 ESD 不误报。
+
+#### 7.13.4 参数
+
+- `NT36670A_ESD_DEFAULT_MS = 2000`（轮询间隔）
+- `NT36670A_ESD_FAIL_THRESHOLD = 3`（连续 3 次异常才动作；从 2 提到 3
+  是为了给 `0x98` 过渡态留余量）
+- `esd_strikes` 必须放在 struct 里（驱动可能有多实例），不能做函数 `static`
+
+**恢复动作**：重发 OTP 初始化序列（`FF=0x10`、`FB=0x01`、`BB=0x13`）+
+Sleep Out + Display On。**不重启 DSI host**，因为视频流一直正常。
+
+**生命周期**：`.enable` 里启动轮询，`.disable` 里先停轮询再发关屏命令
+（否则 worker 会和关屏序列抢，把面板偷偷点亮）。debugfs 可调：
+
+```
+/sys/kernel/debug/nt36670a-dsi/esd_interval_ms   （默认 2000，0 = 停止轮询）
+/sys/kernel/debug/nt36670a-dsi/esd_error_count
+/sys/kernel/debug/nt36670a-dsi/esd_recover_count
+/sys/kernel/debug/nt36670a-dsi/esd_enabled
+```
+
+**当前设备状态（drm-10，未含修复）**：`esd_error_count=1`、
+`esd_recover_count=1`，即开机那次误判。刷入 power-2 后冷启动应为 **0/0**。
+
+### 7.14 调试日志清理
+
+以下日志曾是排查期产物，已处理：
+
+| 位置 | 处理 |
+| --- | --- |
+| `dsi_host.c` / `msm_drv.c` / `msm_mdss.c` / `dpu_kms.c` 的 `MSM-DBG:` | 降为 `dev_dbg`/`DBG`，删除 |
+| `ath10k/snoc.c` 的 `X8PROBE:mmio_read` | **直接删除**——每次 MMIO 读打两行，是 dmesg 刷屏主因 |
+| `ath10k/snoc.c` 其余 `X8PROBE:` | 降为 `ath10k_dbg(ATH10K_DBG_SNOC)` |
+| `ath10k/qmi.c` 的两处 `pr_emerg("X8PROBE: MODE-...")` | **已删除**（见下方注） |
+| `ath10k_wait_for_wlan_fw_pd()` | 从未被调用的实验代码，删除（含 `pdr_wlan_fw_up` completion） |
+
+**遗漏补记**：清理 `snoc.c` 时漏掉了 `ath10k/qmi.c` 里的两处打点。它们用的是
+裸 `pr_emerg`（绕过日志级别），每切换一次 WLAN 模式就打两行：
+
+```c
+pr_emerg("X8PROBE: MODE-1 sending now (no delay) mode=%d\n", mode);
+pr_emerg("X8PROBE: MODE-2 send returned ret=%d\n", ret);
+```
+
+所以清完 `snoc.c` 后 `dmesg | grep -c X8PROBE` 仍非 0。power-2 才开始真正为 0。
+教训：查调试残留要按整棵目录 grep，不能只查最初出问题的那个文件。
+
+**注意**：`dpu_runtime_suspend()` 里那句 `return -EBUSY` 是有意为之——DPU
+必须保持上电，否则没有 DRM client 活动时控制台会黑掉。清理时不要"顺手修掉"。
+
+### 7.15 `qcom-wled` 的 IRQ 失衡 WARN
+
+每次背光在 0 ↔ 非 0 之间切换都会打：
+
+```
+Unbalanced enable for IRQ 107
+```
+
+**根因**：`wled_ovp_work` 无条件 `enable_irq()`，而关闭路径用
+`if (!cancel_delayed_work_sync(...)) disable_irq()`。连续两次 0 → N 的
+亮度变化会排队两个 work，但关闭时只 disable 一次，计数越用越偏。
+
+**修法**：结构体加 `bool ovp_irq_enabled` 记录真实状态。work 里只在未启用
+时才 enable，关闭路径也只在已启用时才 disable；`wled_remove()` 同样按状态
+判断（顺带修了 `short_irq` 未判断 `> 0` 就 disable 的问题）。
+
 ## 8. 状态与下一步
 
-**已完成**：显示链路、控制台闪烁修复、DPMS 息屏、亮度调节、
-vblank timeout 修复、面板四阶段拆分。
+### 8.1 已刷机验证（drm-6 / drm-10）
 
-**剩余**：
+- 显示链路（`CONFIG_SDM_DISPCC_845` 是真正的根因）
+- 控制台闪烁修复（page flip + 双缓冲）
+- DPMS 息屏（fifo `@off`/`@on`，`dsi_clk 1→0→1`）
+- 亮度调节（`x8-brightness`，2%→100% 无错）
+- vblank timeout 修复（drm-6 上 10 轮全绿：`vblank=0`、`Skipping=0`）
+- 面板四阶段拆分（`prepare`/`enable`/`disable`/`unprepare`）
 
-1. **ESD 恢复未实现**。`drm_panel_funcs` 里没有 ESD 回调。方案：
-   面板驱动加 delayed work 轮询 DCS `0x0A`（期望 `0x9C`），失配时
-   重发 init sequence + Display On。前提是先验证 DCS read 在
-   video mode 下可用（缺 debugfs 钩子，尚未验证）。
-2. **清理调试日志**：`dsi_host.c:364/378/1714`、`msm_drv.c:175`、
-   `dpu_kms.c:1436/1443`、`msm_mdss.c:253/330` 有一批
-   `pr_info("MSM-DBG: ...")`；另有 `X8PROBE: mmio_read off=0x...`
-   大量刷屏。
-3. **`qcom-wled.c` 的 `wled_ovp_work` WARN**（每次背光 0↔非0 触发
-   `Unbalanced enable for IRQ 107`），无害但应修。
-4. **刷新率/DSI 参数复核**：当前 160923 kHz / hfp50 hpw1 hbp50 /
+### 8.2 当前运行镜像
+
+`artifacts/boot.drm-10.img`
+（sha256 `719091cd982447aefa2bfb7397d62b3290e5d73c281a0b0496764fa1e71e3c3a`）
+
+含 ESD（threshold 3，接受 `0x98`）+ SEQ tracing。**仍存在冷启动 ESD 误判**
+（`esd_error_count=1`），根因与修法见 §7.13.3。
+
+### 8.3 待刷镜像：`boot.power-2.img`（推荐）
+
+sha256 `e8b54ed37d25f87ee91e541a1a8cb8e517f94b03c30c411df645787943c19913`
+
+相对 drm-10 增加：
+
+| 改动 | 详见 |
+| --- | --- |
+| 电池三驱动（`qcom_fg`/`qcom_smbx`/`qcom_spmi_rradc`） | `research/BATTERY_POWER_2026-10-27.md` |
+| ESD 冷启动误判修复（`.enable` 补发 Sleep Out） | §7.13.3 |
+| `ath10k/qmi.c` 的 `X8PROBE` 打点删除 | §7.14 |
+| wled IRQ 失衡修复 | §7.15 |
+
+14 项打包自检全 OK。
+
+### 8.4 刷机后验证清单（按顺序）
+
+1. **ESD 不再误判**：冷启动后 `cat /sys/kernel/debug/nt36670a-dsi/esd_error_count`
+   应为 `0`（drm-10 是 `1`）。
+2. **DCS read 仍可用**：`echo 0x0a > .../read` + `dmesg | tail -2`，
+   期望 `0x9c`。
+3. **dmesg 干净**：`dmesg | grep -cE "MSM-DBG|X8PROBE"` 应为 `0`。
+4. **wled IRQ**：背光 0 ↔ 非 0 来回 20 次，
+   `Unbalanced enable for IRQ` 应为 0 次。
+5. **DPMS 压测**：20 轮 off/on，`vblank`/`Skipping`/`SET_DISPLAY_OFF 失败` 全 0。
+6. **电池**：`ls /sys/class/power_supply/` 应有 `battery` 和 `usb`；
+   读 `voltage_now`/`current_now`/`capacity`。
+7. **modem 需要手动确认**：本镜像不含 modem 用户态，`rc-service x8-modem start`。
+
+### 8.5 剩余（低优先级）
+
+1. **刷新率/DSI 参数复核**：当前 160923 kHz / hfp50 hpw1 hbp50 /
    vfp16 vpw1 vbp34，来自 stock DT，显示正常但未做抖动/撕裂测试。
-5. **接 weston/kmscube** 验证 page flip / vsync 完整路径。
+2. **接 weston/kmscube** 验证 page flip / vsync 完整路径。
+3. **ESD 真实触发测试**（需要物理接触，风险较高，暂不安排）。
+4. **FG 电池曲线校准**（需完整充放电几轮）。
 
 ---
 

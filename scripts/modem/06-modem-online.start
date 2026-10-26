@@ -1,0 +1,73 @@
+#!/bin/sh
+# Bring the X8 modem online at boot and lock it to LTE.
+#
+# Facts established on hardware (2026-10-27):
+#   - MSS remoteproc (4080000.remoteproc) comes up on its own; QRTR over
+#     GLINK IPCRTR works with no extra help.
+#   - The QMI UIM/NAS/WDS services are all advertised by the modem.
+#   - The modem boots in DMS operating mode "shutting-down", so it never
+#     registers until someone flips it to "online".
+#   - On this firmware, registration must be pinned to LTE. If the modem is
+#     left in automatic mode it falls back to a full RAT scan ~3s after the
+#     first registration, which wedges the RF chain until reboot.
+#
+# This script only brings the link up and reads state. It deliberately does
+# NOT start a data call or touch messaging: those are gated behind explicit
+# user actions.
+#
+# Usage: 06-modem-online.start [timeout_seconds]
+
+QRTR=${QRTR:-qrtr://0}
+TIMEOUT=${1:-60}
+LOG=/var/log/modem-online.log
+
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+command -v qmicli >/dev/null 2>&1 || { log "qmicli missing (apk add qmi-utils)"; exit 1; }
+
+# Wait for the modem remoteproc to be running before touching QMI.
+i=0
+while [ $i -lt 60 ]; do
+	for r in /sys/class/remoteproc/remoteproc*; do
+		[ -f "$r/name" ] || continue
+		[ "$(cat "$r/name" 2>/dev/null)" = "4080000.remoteproc" ] || continue
+		[ "$(cat "$r/state" 2>/dev/null)" = "running" ] && break 2
+	done
+	sleep 2
+	i=$((i + 1))
+done
+
+mode=$(qmicli -d "$QRTR" --dms-get-operating-mode 2>/dev/null |
+	grep -o "Mode: '.*'" | cut -d"'" -f2)
+log "operating mode on entry: ${mode:-unknown}"
+
+if [ "$mode" != "online" ]; then
+	qmicli -d "$QRTR" --dms-set-operating-mode=online >/dev/null 2>&1 ||
+		{ log "failed to set online"; exit 1; }
+	log "switched to online"
+fi
+
+# Pin to LTE. --nas-set-system-selection-preference needs the modem to be
+# online first, hence the ordering above.
+qmicli -d "$QRTR" --nas-set-system-selection-preference="lte" \
+	>/dev/null 2>&1 && log "pinned to LTE" || log "LTE pin failed (continuing)"
+
+# Wait for registration, but don't fail the boot if the network is slow.
+i=0
+while [ $i -lt "$TIMEOUT" ]; do
+	reg=$(qmicli -d "$QRTR" --nas-get-serving-system 2>/dev/null |
+		grep -o "Registration state: '.*'" | cut -d"'" -f2)
+	if [ "$reg" = "registered" ]; then
+		plmn=$(qmicli -d "$QRTR" --nas-get-serving-system 2>/dev/null |
+			grep -E "MCC:|MNC:|Description:" | tr '\n' ' ')
+		rssi=$(qmicli -d "$QRTR" --nas-get-signal-strength 2>/dev/null |
+			grep -A1 "RSSI:" | grep -o "'-*[0-9]* dBm'" | head -1)
+		log "registered: $plmn rssi=$rssi"
+		exit 0
+	fi
+	sleep 2
+	i=$((i + 2))
+done
+
+log "not registered after ${TIMEOUT}s (state=$reg)"
+exit 0
