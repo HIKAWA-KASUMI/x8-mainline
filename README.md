@@ -10,15 +10,15 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | USB NCM + SSH + telnet | 可用 | `172.16.42.1` |
 | **WiFi (WCN3990 / ath10k)** | **冷启动全自动** | wlan0 → DHCP → 联网，无需人工 |
 | modem remoteproc (MSS) | 可用 | `remoteproc0` running |
-| 显示 | 可用 | `simple-framebuffer` 1080x2220，无 `/dev/dri` |
+| **显示 (DPU/DSI)** | **可用** | `/dev/dri/card0`, `fb0=msmdrmfb`, 1080x2220@60 |
 | 触摸 (novatek nt36672a) | **内建** | `event2`, 多点，开机即用 |
 | 蓝牙 (WCN3990) | **内建 + 开机自启** | `hci0`, BLE HID 鼠标/键盘已验证 |
 | 电源键 / 音量键 | **内建** | `pm8941_pwrkey` + `pm8941_resin` + `gpio-keys` |
 | 息屏（空闲关背光） | **开机自启** | `x8-screenctl` service，300s，电源键切换 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
 
-以下仍未打通，原因见文末「未完成」：msm 真显示栈（DPU/DSI）、音频
-（ADSP）、电池充电、GPU、**系统睡眠（s2idle 会变砖）**。
+以下仍未打通，原因见文末「未完成」：音频（ADSP）、电池充电、GPU、
+**系统睡眠（s2idle 会变砖）**。
 
 ```
 $ cat /sys/class/remoteproc/remoteproc0/state
@@ -129,7 +129,14 @@ gzip -kf -1 arch/arm64/boot/Image
 ```
 
 显示、触摸、背光、蓝牙**全部内建**（`=y`），不再需要 `make modules`。
-WiFi 也是内建。唯一还需要模块的是 simpledrm（见 `modules/display-touch/`）。
+WiFi 也是内建。`simple-framebuffer` 保留作为 DRM 失败时的兜底，实际运行
+中 fb0 已由 `msmdrmfb` 接管。
+
+**DRM 的关键依赖**：`CONFIG_SDM_DISPCC_845=y`。dispcc 是 mdss 的
+power-domain 和 clock provider，它若是 `=m` 且从未加载，mdss 的 probe
+会静默 defer，平台设备根本不会被创建，而且**不留任何 dmesg 错误**。
+排查时直接看 `/sys/bus/platform/devices/ae00000.display-subsystem`
+是否存在。
 
 ### 5. 打包 boot.img
 
@@ -184,7 +191,7 @@ python3 scripts/fbflash.py boot boot.img
 | `13-msm-poweroff.c` | 关机/重启 |
 | `14`–`17` | msm DRM/DSI/DPU（当前未启用，保留存档） |
 | `18-panel-boe-nt36670a.c` | 面板驱动（BOE NT36670A） |
-| `19-simpledrm.c` | **simpledrm 驱动改名，避免与简单帧缓冲冲突（显示必需）** |
+| `19-simpledrm.c` | simpledrm 驱动改名，DRM 起来后由 `msmdrmfb` 接管 |
 | `20-Makefile` | clang 自动变量初始化参数兼容 |
 
 ### initrd（`initrd/init`）
@@ -253,8 +260,31 @@ sudo rc-update add x8-screenctl default
 触摸在开机后自动 probe 成 `/dev/input/eventN`，背光在
 `/sys/class/backlight/backlight/`（4095 级）。
 
-内置的 `simplefb` 仍先接管 bootloader 留下的 splash 帧缓冲；
-需要 DRM 时另行加载 simpledrm 模块（`modules/display-touch/`）。
+内置的 `simplefb` 先接管 bootloader 留下的 splash 帧缓冲，DRM probe
+成功后由 `msmdrmfb` 接管（`/sys/class/graphics/fb0/name` 会变成
+`msmdrmfb`）。
+
+### 显示链路状态（2026-10-27 打通）
+
+```
+$ ls /dev/dri/
+card0  renderD128
+$ cat /sys/class/graphics/fb0/name
+msmdrmfb
+$ cat /sys/class/drm/card0-DSI-1/status
+connected
+$ cat /sys/kernel/debug/clk/dsi0_phy_pll_out_dsiclk/clk_rate
+160922998
+```
+
+面板：BOE NT36670A，4 lane，video mode，1080x2220@60
+（clock 160923 kHz，hfp50/hpw1/hbp50，vfp16/vpw1/vbp34）。
+初始化序列烧在面板 OTP 里，host 只发 3 个厂商字节 + DCS
+Sleep Out/Display On。
+
+**注意 fb0 的 stride 是 4352，不是 1080×4=4320**（多 32 字节对齐填充）。
+按 `width*4` 连续写入会导致每行错位、整屏斜切。像素格式 XR24，
+字节序 B,G,R,X。
 
 ### 背光：右下角暗区的根因
 

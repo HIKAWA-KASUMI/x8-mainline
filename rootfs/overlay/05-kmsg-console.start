@@ -1,0 +1,18 @@
+#!/bin/sh
+# 开机自动上屏内核日志控制台（x8-kmsg-console）
+# stdin 必须显式 /dev/null（local.d 的 stdin 是目录，前台 python/程序可能拒启）
+exec </dev/null >> /var/log/x8-console-boot.log 2>&1
+
+# 必须先解绑 fbcon。fbcon 和 kmsg-console 会同时往同一个 CRTC 提交
+# framebuffer，两个 client 交替上屏 → 画面每秒闪一下、内容互相打断
+# （表现为「破碎的色块里混着控制台文字」）。
+# 解绑后 plane 由 kmsg-console 独占，配合它内部的双缓冲 + page flip，
+# 刷新才是平滑的。
+if [ -w /sys/class/vtconsole/vtcon1/bind ]; then
+  echo 0 > /sys/class/vtconsole/vtcon1/bind 2>/dev/null || true
+fi
+
+if ! pidof x8-kmsg-console >/dev/null 2>&1; then
+  setsid /usr/local/bin/x8-kmsg-console --fifo /var/run/x8-console.fifo &
+fi
+exit 0
