@@ -17,6 +17,7 @@ Short note so nobody re-introduces the module workflow.
 | `CONFIG_CRYPTO_ECDH` | `m` | **`y`** |
 | `CONFIG_CRYPTO_CMAC` | `m` | **`y`** (pulled in by BT) |
 | `CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS` | `m` | **`y`** |
+| `CONFIG_INPUT_PM8941_PWRKEY` | not set | **`y`** |
 
 `CONFIG_BACKLIGHT_QCOM_WLED` and `CONFIG_HID` were already `y`.
 
@@ -46,13 +47,13 @@ Short note so nobody re-introduces the module workflow.
 
 ```bash
 # all of these must be 'y'
-grep -E '^CONFIG_(BT|BT_HCIUART|BT_QCA|BT_HIDP|UHID|HID|HID_GENERIC|INPUT_UINPUT|CRYPTO_ECC|CRYPTO_ECDH|TOUCHSCREEN_NOVATEK_NVT_TS)=' .config
+grep -E '^CONFIG_(BT|BT_HCIUART|BT_QCA|BT_HIDP|UHID|HID|HID_GENERIC|INPUT_UINPUT|CRYPTO_ECC|CRYPTO_ECDH|TOUCHSCREEN_NOVATEK_NVT_TS|INPUT_PM8941_PWRKEY)=' .config
 
 # these must be listed in modules.builtin (they are compiled in)
-grep -E 'bluetooth|hci_uart|btqca|uhid|hid-generic|novatek' modules.builtin
+grep -E 'bluetooth|hci_uart|btqca|uhid|hid-generic|novatek|pm8941' modules.builtin
 
 # and the corresponding probe symbols must exist in System.map
-grep -E ' (nvt_ts_probe|hci_uart_init|wled_probe)$' System.map
+grep -E ' (nvt_ts_probe|hci_uart_init|wled_probe|pm8941_pwrkey_probe)$' System.map
 ```
 
 Note: stale `.ko` files from an earlier `=m` build stay in the tree with

@@ -10,12 +10,15 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | USB NCM + SSH + telnet | 可用 | `172.16.42.1` |
 | **WiFi (WCN3990 / ath10k)** | **冷启动全自动** | wlan0 → DHCP → 联网，无需人工 |
 | modem remoteproc (MSS) | 可用 | `remoteproc0` running |
-| 显示 (simpledrm / DRM) | 可用（手动加载模块） | `card0`, 1080x2220@60, weston 可跑 |
-| 触摸 (novatek nt36672a) | 可用（手动加载模块） | event1, 8 指多点 |
+| 显示 | 可用 | `simple-framebuffer` 1080x2220，无 `/dev/dri` |
+| 触摸 (novatek nt36672a) | **内建** | `event2`, 多点，开机即用 |
+| 蓝牙 (WCN3990) | **内建** | `hci0`, BLE HID 鼠标/键盘已验证 |
+| 电源键 / 音量键 | **内建** | `pm8941_pwrkey` + `pm8941_resin` + `gpio-keys` |
+| 息屏（空闲关背光） | 可用 | `scripts/screen/x8-screenctl`，300s |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
 
-以下仍未打通，原因见文末「未完成」：msm 真显示栈（DPU/DSI）、蓝牙
-（加载即 900e 硬复位）、音频（ADSP）、电池充电、GPU。
+以下仍未打通，原因见文末「未完成」：msm 真显示栈（DPU/DSI）、音频
+（ADSP）、电池充电、GPU、**系统睡眠（s2idle 会变砖）**。
 
 ```
 $ cat /sys/class/remoteproc/remoteproc0/state
@@ -40,13 +43,17 @@ $ ping -c2 1.1.1.1
 
 1. **源码补丁**（`kernel/patches/`）— 20 个 patch，覆盖设备树、ath10k WiFi、
    QMI/SCM/SMMU、显示与触摸所需的一切内核侧改动
-2. **完整配置**（`kernel/config/x8-full.config`）— 8502 行内核 `.config`，
-   WiFi 链全内建，DRM/simpledrm 与触摸为模块
+2. **完整配置**（`kernel/config/x8-full.config`）— 8499 行内核 `.config`，
+   WiFi/BT/触摸/电源键全内建（`=y`），显示走 `simple-framebuffer`
 3. **initrd 与 rootfs 服务**（`initrd/`, `rootfs/overlay/`）— 固件 staging 与开机自启
-4. **显示/触摸模块包**（`modules/display-touch/`）— 预构建 `.ko` 与加载脚本，
-   免去重新编译即可用
+4. **用户态工具**（`scripts/`）— 构建/刷机脚本、蓝牙配对助手、
+   `scripts/screen/x8-screenctl`（空闲息屏 + 电源键切换背光）
 
-文档（`docs/FINAL_ARCHIVE.md`）记录了 WiFi 攻关的每个根因，共 51 节。
+文档：
+- `docs/FINAL_ARCHIVE.md` — WiFi 攻关的每个根因，共 51 节
+- `docs/DISPLAY_TOUCH_2026-10-27.md` — 显示暗区修复 + 触摸实测
+- `docs/BUILD_FORM_UNCHANGED.md` — 内建配置的不变量清单
+- `docs/POWER_SCREEN_2026-10-27.md` — 电源键 + 息屏，含 s2idle 失败记录
 
 ---
 
