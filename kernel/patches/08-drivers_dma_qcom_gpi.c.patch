@@ -1,0 +1,524 @@
+--- a/drivers/dma/qcom/gpi.c
++++ b/drivers/dma/qcom/gpi.c
+@@ -8,6 +8,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/dmaengine.h>
++#include <linux/io.h>
+ #include <linux/module.h>
+ #include <linux/of_dma.h>
+ #include <linux/platform_device.h>
+@@ -516,6 +517,7 @@
+ 	enum gpi_cmd gpi_cmd;
+ 	u32 cntxt_type_irq_msk;
+ 	bool ieob_set;
++	u32 dbg_irq_count;
+ };
+ 
+ #define MAX_TRE 3
+@@ -613,6 +615,8 @@
+ 			      GPII_n_CNTXT_TYPE_IRQ_MSK_CH_CTRL);
+ 	int ret;
+ 
++	dev_info(gpii->gpi_dev->dev, "gpi: CFG_IRQ entry gpii=%u irq=%d configured=%d\n",
++		 gpii->gpii_id, gpii->irq, gpii->configured_irq ? 1 : 0);
+ 	if (!gpii->configured_irq) {
+ 		ret = devm_request_irq(gpii->gpi_dev->dev, gpii->irq,
+ 				       gpi_handle_irq, IRQF_TRIGGER_HIGH,
+@@ -664,6 +668,7 @@
+ 	}
+ 
+ 	gpii->configured_irq = true;
++	dev_info(gpii->gpi_dev->dev, "gpi: CFG_IRQ DONE\n");
+ 	return 0;
+ }
+ 
+@@ -805,17 +810,26 @@
+ 	u32 gpii_id = gpii->gpii_id;
+ 	u32 offset = GPII_n_CNTXT_GLOB_IRQ_STTS_OFFS(gpii_id);
+ 	u32 irq_stts = gpi_read_reg(gpii, gpii->regs + offset);
++	u32 error_log;
+ 
+ 	offset = GPII_n_CNTXT_GLOB_IRQ_CLR_OFFS(gpii_id);
+ 	gpi_write_reg(gpii, gpii->regs + offset, irq_stts);
+ 
++	offset = GPII_n_ERROR_LOG_OFFS(gpii_id);
++	error_log = gpi_read_reg(gpii, gpii->regs + offset);
++	dev_info(gpii->gpi_dev->dev,
++		 "gpi: GLOB ERR gpii=%u stts=0x%x errlog=0x%x routine=%u type=%u code=%u chid=%u chtype=%u ee=%u\n",
++		 gpii_id, irq_stts, error_log,
++		 error_log & 0xf, (error_log >> 4) & 0xf,
++		 (error_log >> 12) & 0xf, (error_log >> 19) & 0x1f,
++		 (error_log >> 25) & 1, (error_log >> 26) & 1);
++
+ 	/* only error interrupt should be set */
+ 	if (irq_stts & ~GPI_GLOB_IRQ_ERROR_INT_MSK) {
+ 		dev_err(gpii->gpi_dev->dev, "invalid error status:0x%x\n", irq_stts);
+ 		return;
+ 	}
+ 
+-	offset = GPII_n_ERROR_LOG_OFFS(gpii_id);
+ 	gpi_write_reg(gpii, gpii->regs + offset, 0);
+ }
+ 
+@@ -827,6 +841,13 @@
+ 	u32 type, offset;
+ 	unsigned long flags;
+ 
++	if (gpii->dbg_irq_count < 16) {
++		dev_info(gpii->gpi_dev->dev,
++			 "gpi: IRQ ENTRY gpii=%u irq=%d state=%d n=%u\n",
++			 gpii_id, irq, gpii->pm_state, gpii->dbg_irq_count);
++		gpii->dbg_irq_count++;
++	}
++
+ 	read_lock_irqsave(&gpii->pm_lock, flags);
+ 
+ 	/*
+@@ -841,6 +862,9 @@
+ 
+ 	offset = GPII_n_CNTXT_TYPE_IRQ_OFFS(gpii->gpii_id);
+ 	type = gpi_read_reg(gpii, gpii->regs + offset);
++	if (gpii->dbg_irq_count <= 16)
++		dev_info(gpii->gpi_dev->dev,
++			 "gpi: IRQ TYPE gpii=%u type=0x%x\n", gpii_id, type);
+ 
+ 	do {
+ 		/* global gpii error */
+@@ -1404,9 +1428,13 @@
+ 		  elements, el_size, (elements * el_size), len,
+ 		  ring->alloc_size);
+ 
++	dev_info(gpii->gpi_dev->dev, "gpi: RING alloc BEFORE size=%zu\n",
++		 ring->alloc_size);
+ 	ring->pre_aligned = dma_alloc_coherent(gpii->gpi_dev->dev,
+ 					       ring->alloc_size,
+ 					       &ring->dma_handle, GFP_KERNEL);
++	dev_info(gpii->gpi_dev->dev, "gpi: RING alloc AFTER va=%px dma=%pad\n",
++		 ring->pre_aligned, &ring->dma_handle);
+ 	if (!ring->pre_aligned) {
+ 		dev_err(gpii->gpi_dev->dev, "could not alloc size:%zu mem for ring\n",
+ 			ring->alloc_size);
+@@ -1443,6 +1471,8 @@
+ 	int ret;
+ 
+ 	/* get next tre location we can copy */
++	dev_info(gpii->gpi_dev->dev, "gpi: QUEUE_XFER gpii=%u chid=%u\n",
++		 gpii->gpii_id, gchan->chid);
+ 	ret = gpi_ring_add_element(&gchan->ch_ring, (void **)&ch_tre);
+ 	if (unlikely(ret)) {
+ 		dev_err(gpii->gpi_dev->dev, "Error adding ring element to xfer ring\n");
+@@ -1808,6 +1838,8 @@
+ 	u8 set_config;
+ 	int i;
+ 
++	dev_info(dev, "gpi: PREP_SG gpii=%u chid=%u dir=%u sg_len=%u\n",
++		 gpii->gpii_id, gchan->chid, direction, sg_len);
+ 	gpii->ieob_set = false;
+ 	if (!is_slave_direction(direction)) {
+ 		dev_err(gpii->gpi_dev->dev, "invalid dma direction: %d\n", direction);
+@@ -1855,11 +1887,16 @@
+ 	gpi_desc->gchan = gchan;
+ 	gpi_desc->len = sg_dma_len(sgl);
+ 	gpi_desc->num_tre  = i;
++	dev_info(dev, "gpi: PREP_SG DONE tre=%d len=%u\n", i, gpi_desc->len);
+ 
+ 	return vchan_tx_prep(&gchan->vc, &gpi_desc->vd, flags);
+ }
+ 
+ /* rings transfer ring db to being transfer */
++static int gpi_ring_db_enable = 1;
++module_param_named(ring_db, gpi_ring_db_enable, int, 0644);
++MODULE_PARM_DESC(ring_db, "Ring the GPI transfer doorbell (0 = queue TREs only)");
++
+ static void gpi_issue_pending(struct dma_chan *chan)
+ {
+ 	struct gchan *gchan = to_gchan(chan);
+@@ -1871,6 +1908,8 @@
+ 	void *tre, *wp = NULL;
+ 	int i;
+ 
++	dev_info(gpii->gpi_dev->dev, "gpi: ISSUE_PENDING gpii=%u chid=%u\n",
++		 gpii->gpii_id, gchan->chid);
+ 	read_lock_irqsave(&gpii->pm_lock, pm_lock_flags);
+ 
+ 	/* move all submitted descriptors to issued list */
+@@ -1888,12 +1927,33 @@
+ 
+ 	gpi_desc = to_gpi_desc(vd);
+ 	for (i = 0; i < gpi_desc->num_tre; i++) {
++		struct gpi_tre *t = (struct gpi_tre *)&gpi_desc->tre[i];
++
++		dev_info(gpii->gpi_dev->dev,
++			 "gpi: TRE[%d] %08x %08x %08x %08x\n", i,
++			 t->dword[0], t->dword[1], t->dword[2], t->dword[3]);
+ 		tre = &gpi_desc->tre[i];
+ 		gpi_queue_xfer(gpii, gchan, tre, &wp);
+ 	}
+ 
+ 	gpi_desc->db = ch_ring->wp;
+-	gpi_write_ch_db(gchan, &gchan->ch_ring, gpi_desc->db);
++	dev_info(gpii->gpi_dev->dev,
++		 "gpi: RING phys=%pad va=%px len=%u el=%u wp_off=%ld db_phys=%pad\n",
++		 &ch_ring->phys_addr, ch_ring->base, ch_ring->len,
++		 ch_ring->el_size, (long)(ch_ring->wp - ch_ring->base),
++		 &(phys_addr_t){ ch_ring->phys_addr +
++			(ch_ring->wp - ch_ring->base) });
++	dev_info(gpii->gpi_dev->dev, "gpi: DOORBELL BEFORE gpii=%u chid=%u db=%px\n",
++		 gpii->gpii_id, gchan->chid, gpi_desc->db);
++	if (gpi_ring_db_enable) {
++		gpi_write_ch_db(gchan, &gchan->ch_ring, gpi_desc->db);
++		dev_info(gpii->gpi_dev->dev, "gpi: DOORBELL AFTER gpii=%u chid=%u\n",
++			 gpii->gpii_id, gchan->chid);
++	} else {
++		dev_info(gpii->gpi_dev->dev,
++			 "gpi: SKIP DOORBELL (ring_db=0) gpii=%u chid=%u\n",
++			 gpii->gpii_id, gchan->chid);
++	}
+ 	read_unlock_irqrestore(&gpii->pm_lock, pm_lock_flags);
+ }
+ 
+@@ -1905,6 +1965,7 @@
+ 	int i = 0, ret = 0;
+ 
+ 	gchan->pm_state = CONFIG_STATE;
++	dev_info(gpii->gpi_dev->dev, "gpi: CH_INIT entry gpii=%u\n", gpii->gpii_id);
+ 
+ 	/* check if both channels are configured before continue */
+ 	for (i = 0; i < MAX_CHANNELS_PER_GPII; i++)
+@@ -1926,11 +1987,14 @@
+ 	if (ret)
+ 		goto exit_gpi_init;
+ 
++	dev_info(gpii->gpi_dev->dev, "gpi: CH_INIT ev_ring alloc OK\n");
+ 	/* configure interrupts */
+ 	write_lock_irq(&gpii->pm_lock);
+ 	gpii->pm_state = PREPARE_HARDWARE;
+ 	write_unlock_irq(&gpii->pm_lock);
++	dev_info(gpii->gpi_dev->dev, "gpi: CH_INIT BEFORE config_interrupts\n");
+ 	ret = gpi_config_interrupts(gpii, DEFAULT_IRQ_SETTINGS, 0);
++	dev_info(gpii->gpi_dev->dev, "gpi: CH_INIT AFTER config_interrupts ret=%d\n", ret);
+ 	if (ret) {
+ 		dev_err(gpii->gpi_dev->dev, "error config. interrupts, ret:%d\n", ret);
+ 		goto error_config_int;
+@@ -1938,6 +2002,7 @@
+ 
+ 	/* allocate event rings */
+ 	ret = gpi_alloc_ev_chan(gpii);
++	dev_info(gpii->gpi_dev->dev, "gpi: CH_INIT alloc_ev_chan ret=%d\n", ret);
+ 	if (ret) {
+ 		dev_err(gpii->gpi_dev->dev, "error alloc_ev_chan:%d\n", ret);
+ 		goto error_alloc_ev_ring;
+@@ -2056,6 +2121,8 @@
+ 	struct gpii *gpii = gchan->gpii;
+ 	int ret;
+ 
++	dev_info(gpii->gpi_dev->dev, "gpi: ALLOC_CHAN_RES gpii=%u chid=%u seid=%u\n",
++		 gpii->gpii_id, gchan->chid, gchan->seid);
+ 	mutex_lock(&gpii->ctrl_lock);
+ 
+ 	/* allocate memory for transfer ring */
+@@ -2154,10 +2221,237 @@
+ 
+ 	gchan->seid = seid;
+ 	gchan->protocol = args->args[2];
++	dev_info(gpi_dev->dev, "gpi: XLATE chid=%u seid=%u proto=%u -> gpii=%d\n",
++		 chid, seid, args->args[2], gpii);
+ 
+ 	return dma_get_slave_channel(&gchan->vc.chan);
+ }
+ 
++#define GPI_SMMU_GR0_PHYS	0x15000000
++#define GPI_SMMU_GR0_SIZE	0x80000
++#define GPI_SMMU_CR0		0x000
++#define GPI_SMMU_NS_CR0		0x400
++#define GPI_SMMU_ID0		0x020
++#define GPI_SMMU_ID1		0x024
++#define GPI_SMMU_SMR(i)		(0x800 + 4 * (i))
++#define GPI_SMMU_S2CR(i)	(0xc00 + 4 * (i))
++#define GPI_SMMU_SMR_VALID	BIT(31)
++#define GPI_SMMU_CR0_CLIENTPD	BIT(0)
++#define GPI_SMMU_CR0_USFCFG	BIT(10)
++#define GPI_SMMU_ID0_SMS	BIT(30)
++#define GPI_SMMU_SYNC		0x70
++#define GPI_SMMU_SYNC_STATUS	0x74
++#define GPI_SMMU_GR1_CBAR(cb)	(0x1000 + 4 * (cb))
++#define GPI_SMMU_CBAR_S1_TRANS_S2_BYPASS	(1u << 16)
++#define GPI_SMMU_CB_BASE(cb)	(0x40000 + ((cb) << 12))
++#define GPI_SMMU_S2CR_INVALID	0x000200ff
++static const u32 gpi_smmu_sids[] = { 0x03, 0x6c3, 0x6d6 };
++
++static int gpi_smmu_usfcfg_bypass;
++module_param_named(smmu_usfcfg_bypass, gpi_smmu_usfcfg_bypass, int, 0644);
++MODULE_PARM_DESC(smmu_usfcfg_bypass,
++		 "Clear SMMU CR0.USFCFG (bypass unmatched streams) at probe");
++
++static void gpi_smmu_global_sync(void __iomem *base)
++{
++	int i;
++
++	writel(0xffffffff, base + GPI_SMMU_SYNC);
++	for (i = 0; i < 100000; i++) {
++		if (!(readl(base + GPI_SMMU_SYNC_STATUS) & BIT(0)))
++			return;
++		cpu_relax();
++	}
++	pr_err("gpi: SMMU global sync timeout\n");
++}
++
++static int gpi_smmu_apply(void)
++{
++	void __iomem *base;
++	unsigned int cb, slot, i;
++	u32 sctlr, cbar, smr, s2cr;
++	int pass_cb = -1;
++	int ret = -ENODEV;
++
++	base = ioremap(GPI_SMMU_GR0_PHYS, GPI_SMMU_GR0_SIZE);
++	if (!base)
++		return -ENOMEM;
++
++	for (i = 0; i < 4; i++)
++		pr_info("gpi: SMMU CB%u SCTLR=0x%08x TTBR0=0x%08x TCR=0x%08x CBAR=0x%08x\n",
++			i, readl(base + GPI_SMMU_CB_BASE(i)),
++			readl(base + GPI_SMMU_CB_BASE(i) + 0x20),
++			readl(base + GPI_SMMU_CB_BASE(i) + 0x30),
++			readl(base + GPI_SMMU_GR1_CBAR(i)));
++
++	for (cb = 0; cb < 48; cb++) {
++		sctlr = readl(base + GPI_SMMU_CB_BASE(cb));
++		cbar = readl(base + GPI_SMMU_GR1_CBAR(cb));
++		if (!(sctlr & BIT(0)) &&
++		    ((cbar >> 16) & 0x3) == 1) {
++			pass_cb = cb;
++			break;
++		}
++	}
++	if (pass_cb < 0) {
++		pr_err("gpi: SMMU no pass-through context bank\n");
++		goto out;
++	}
++	pr_info("gpi: SMMU using pass-through CB%d (SCTLR=0x%08x CBAR=0x%08x)\n",
++		pass_cb, sctlr, cbar);
++
++	for (i = 0; i < ARRAY_SIZE(gpi_smmu_sids); i++) {
++		u32 sid = gpi_smmu_sids[i];
++
++		for (slot = 7; slot < 64; slot++) {
++			smr = readl(base + GPI_SMMU_SMR(slot));
++			s2cr = readl(base + GPI_SMMU_S2CR(slot));
++			if (!smr && (s2cr == GPI_SMMU_S2CR_INVALID))
++				break;
++		}
++		if (slot == 64) {
++			pr_err("gpi: SMMU no free stream slot for SID 0x%x\n",
++			       sid);
++			goto out;
++		}
++
++		writel(pass_cb, base + GPI_SMMU_S2CR(slot));
++		writel(GPI_SMMU_SMR_VALID | sid,
++		       base + GPI_SMMU_SMR(slot));
++		gpi_smmu_global_sync(base);
++
++		smr = readl(base + GPI_SMMU_SMR(slot));
++		s2cr = readl(base + GPI_SMMU_S2CR(slot));
++		pr_info("gpi: SMMU added SID 0x%x -> CB%d slot %u: SMR=0x%08x S2CR=0x%08x\n",
++			sid, pass_cb, slot, smr, s2cr);
++
++		if (smr != (GPI_SMMU_SMR_VALID | sid) ||
++		    s2cr != pass_cb) {
++			pr_err("gpi: SMMU mapping for SID 0x%x did not stick\n",
++			       sid);
++			writel(0, base + GPI_SMMU_SMR(slot));
++			writel(GPI_SMMU_S2CR_INVALID,
++			       base + GPI_SMMU_S2CR(slot));
++			gpi_smmu_global_sync(base);
++			ret = -EIO;
++			goto out;
++		}
++	}
++
++	ret = 0;
++out:
++	iounmap(base);
++	return ret;
++}
++
++static int gpi_smmu_fix;
++static int gpi_smmu_fix_set(const char *val, const struct kernel_param *kp)
++{
++	int ret;
++
++	ret = kstrtoint(val, 0, &gpi_smmu_fix);
++	if (ret)
++		return ret;
++	if (!gpi_smmu_fix)
++		return 0;
++
++	/* never fail module load; report the result in dmesg */
++	(void)gpi_smmu_apply();
++	return 0;
++}
++
++static const struct kernel_param_ops gpi_smmu_fix_ops = {
++	.set = gpi_smmu_fix_set,
++	.get = param_get_int,
++};
++module_param_cb(smmu_fix, &gpi_smmu_fix_ops, &gpi_smmu_fix, 0644);
++MODULE_PARM_DESC(smmu_fix,
++		 "Point GPI/QUP SIDs (0x3/0x6c3/0x6d6) at a pass-through context bank (1 = apply)");
++
++static int gpi_smmu_cr0_get(char *buf, const struct kernel_param *kp)
++{
++	void __iomem *base;
++	int len;
++
++	base = ioremap(GPI_SMMU_GR0_PHYS, 0x1000);
++	if (!base)
++		return -ENOMEM;
++	len = scnprintf(buf, PAGE_SIZE, "sCR0=0x%08x nsCR0=0x%08x\n",
++			readl(base + GPI_SMMU_CR0),
++			readl(base + GPI_SMMU_NS_CR0));
++	iounmap(base);
++	return len;
++}
++
++static const struct kernel_param_ops gpi_smmu_cr0_ops = {
++	.get = gpi_smmu_cr0_get,
++};
++module_param_cb(smmu_cr0, &gpi_smmu_cr0_ops, NULL, 0444);
++
++static void gpi_smmu_probe_dump(struct device *dev)
++{
++	void __iomem *base;
++	u32 cr0, id0, id1;
++	unsigned int n, i, j;
++
++	base = ioremap(GPI_SMMU_GR0_PHYS, 0x1000);
++	if (!base) {
++		dev_err(dev, "gpi: SMMU ioremap failed\n");
++		return;
++	}
++
++	cr0 = readl(base + GPI_SMMU_CR0);
++	id0 = readl(base + GPI_SMMU_ID0);
++	id1 = readl(base + GPI_SMMU_ID1);
++	dev_info(dev, "gpi: SMMU CR0=0x%08x nsCR0=0x%08x CLIENTPD=%u USFCFG=%u ID0=0x%08x ID1=0x%08x\n",
++		 cr0, readl(base + GPI_SMMU_NS_CR0),
++		 !!(cr0 & GPI_SMMU_CR0_CLIENTPD),
++		 !!(cr0 & GPI_SMMU_CR0_USFCFG), id0, id1);
++
++	if (id0 & GPI_SMMU_ID0_SMS)
++		n = id0 & 0xff;
++	else
++		n = 1u << ((id0 >> 9) & 0xf);
++	if (n > 64)
++		n = 64;
++
++	for (i = 0; i < n; i++) {
++		u32 smr = readl(base + GPI_SMMU_SMR(i));
++		u32 s2cr = readl(base + GPI_SMMU_S2CR(i));
++		u16 smr_id = smr & 0xffff;
++		u16 smr_mask = (smr >> 16) & 0x7fff;
++
++		if (!smr && !s2cr)
++			continue;
++
++		dev_info(dev, "gpi: SMMU[%u] SMR=0x%08x id=0x%x mask=0x%x S2CR=0x%08x type=%u cb=%u\n",
++			 i, smr, smr_id, smr_mask, s2cr, (s2cr >> 16) & 0x3,
++			 s2cr & 0xff);
++	}
++
++	for (j = 0; j < ARRAY_SIZE(gpi_smmu_sids); j++) {
++		u32 sid = gpi_smmu_sids[j];
++		bool hit = false;
++
++		for (i = 0; i < n; i++) {
++			u32 smr = readl(base + GPI_SMMU_SMR(i));
++			u32 s2cr = readl(base + GPI_SMMU_S2CR(i));
++			u16 smr_id = smr & 0xffff;
++			u16 smr_mask = (smr >> 16) & 0x7fff;
++
++			if (!smr && !s2cr)
++				continue;
++			if ((sid & ~smr_mask) == (smr_id & ~smr_mask))
++				hit = true;
++		}
++		dev_info(dev, "gpi: SMMU SID 0x%x %s (USFCFG=%u)\n",
++			 sid, hit ? "matched" : "UNMATCHED",
++			 !!(cr0 & GPI_SMMU_CR0_USFCFG));
++	}
++
++	iounmap(base);
++}
++
+ static int gpi_probe(struct platform_device *pdev)
+ {
+ 	struct gpi_dev *gpi_dev;
+@@ -2168,12 +2462,14 @@
+ 	gpi_dev = devm_kzalloc(&pdev->dev, sizeof(*gpi_dev), GFP_KERNEL);
+ 	if (!gpi_dev)
+ 		return -ENOMEM;
++	dev_info(&pdev->dev, "gpi: PROBE ENTER\n");
+ 
+ 	gpi_dev->dev = &pdev->dev;
+ 	gpi_dev->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &gpi_dev->res);
+ 	if (IS_ERR(gpi_dev->regs))
+ 		return PTR_ERR(gpi_dev->regs);
+ 	gpi_dev->ee_base = gpi_dev->regs;
++	dev_info(&pdev->dev, "gpi: IOREMAP OK regs=%px res=%pR\n", gpi_dev->regs, gpi_dev->res);
+ 
+ 	ret = of_property_read_u32(gpi_dev->dev->of_node, "dma-channels",
+ 				   &gpi_dev->max_gpii);
+@@ -2188,6 +2484,8 @@
+ 		dev_err(gpi_dev->dev, "missing 'gpii-mask' DT node\n");
+ 		return ret;
+ 	}
++	dev_info(&pdev->dev, "gpi: PROPS OK max_gpii=%u mask=0x%x\n",
++		 gpi_dev->max_gpii, gpi_dev->gpii_mask);
+ 
+ 	ee_offset = (uintptr_t)device_get_match_data(gpi_dev->dev);
+ 	gpi_dev->ee_base = gpi_dev->ee_base - ee_offset;
+@@ -2199,6 +2497,8 @@
+ 		dev_err(gpi_dev->dev, "Error setting dma_mask to 64, ret:%d\n", ret);
+ 		return ret;
+ 	}
++	dev_info(&pdev->dev, "gpi: DMA_SET_MASK OK\n");
++	gpi_smmu_probe_dump(&pdev->dev);
+ 
+ 	gpi_dev->gpiis = devm_kzalloc(gpi_dev->dev, sizeof(*gpi_dev->gpiis) *
+ 				      gpi_dev->max_gpii, GFP_KERNEL);
+@@ -2256,6 +2556,7 @@
+ 	}
+ 
+ 	platform_set_drvdata(pdev, gpi_dev);
++	dev_info(&pdev->dev, "gpi: GPII LOOP DONE\n");
+ 
+ 	/* clear and Set capabilities */
+ 	dma_cap_zero(gpi_dev->dma_device.cap_mask);
+@@ -2278,19 +2579,24 @@
+ 	gpi_dev->dma_device.device_resume = gpi_resume;
+ 
+ 	/* register with dmaengine framework */
++	dev_info(&pdev->dev, "gpi: BEFORE dma_async_device_register\n");
+ 	ret = dma_async_device_register(&gpi_dev->dma_device);
++	dev_info(&pdev->dev, "gpi: AFTER dma_async_device_register ret=%d\n", ret);
+ 	if (ret) {
+ 		dev_err(gpi_dev->dev, "async_device_register failed ret:%d", ret);
+ 		return ret;
+ 	}
+ 
++	dev_info(&pdev->dev, "gpi: BEFORE of_dma_controller_register\n");
+ 	ret = of_dma_controller_register(gpi_dev->dev->of_node,
+ 					 gpi_of_dma_xlate, gpi_dev);
++	dev_info(&pdev->dev, "gpi: AFTER of_dma_controller_register ret=%d\n", ret);
+ 	if (ret) {
+ 		dev_err(gpi_dev->dev, "of_dma_controller_reg failed ret:%d", ret);
+ 		return ret;
+ 	}
+ 
++	dev_info(&pdev->dev, "gpi: PROBE DONE\n");
+ 	return ret;
+ }
+ 

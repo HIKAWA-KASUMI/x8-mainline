@@ -1,0 +1,11 @@
+#!/sbin/openrc-run
+description="Meizu X8 WCN3990 WiFi bringup"
+depend() {
+	need rmtfs
+	after modules
+}
+start() {
+	ebegin "Bringing up WCN3990 WiFi"
+	/usr/local/bin/x8wifi-up.sh
+	eend $?
+}

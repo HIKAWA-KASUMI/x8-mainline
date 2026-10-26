@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -872,7 +872,7 @@
+ 
+ static struct platform_driver simpledrm_platform_driver = {
+ 	.driver = {
+-		.name = "simple-framebuffer", /* connect to sysfb */
++		.name = "simpledrm", /* renamed to avoid clash with fbdev simplefb */
+ 		.of_match_table = simpledrm_of_match_table,
+ 	},
+ 	.probe = simpledrm_probe,

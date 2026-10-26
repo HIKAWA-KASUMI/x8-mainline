@@ -1,0 +1,75 @@
+--- a/drivers/power/reset/msm-poweroff.c
++++ b/drivers/power/reset/msm-poweroff.c
+@@ -8,12 +8,24 @@
+ #include <linux/kernel.h>
+ #include <linux/io.h>
+ #include <linux/of.h>
++#include <linux/of_address.h>
+ #include <linux/platform_device.h>
+ #include <linux/module.h>
+ #include <linux/reboot.h>
+ #include <linux/pm.h>
+ 
++#define IMEM_BOOTLOADER_MAGIC	0x77665500
++#define IMEM_RECOVERY_MAGIC	0x77665502
++
++/*
++ * SDM670/SDM710 IMEM restart reason word.  The parent node uses
++ * #address-cells = <2>, so a simple ranges-based "qcom,msm-imem" child node
++ * cannot be translated by of_iomap(); map the documented offset directly.
++ */
++#define IMEM_RESTART_REASON_PA	0x146bf65c
++
+ static void __iomem *msm_ps_hold;
++static void __iomem *msm_restart_reason;
+ 
+ static int do_msm_poweroff(struct sys_off_data *data)
+ {
+@@ -23,14 +35,46 @@
+ 	return NOTIFY_DONE;
+ }
+ 
++/*
++ * Mirror stock msm_restart_prepare(): the SDM670/SDM710 boot chain reads this
++ * IMEM word to decide whether to enter fastboot ("bootloader") or recovery.
++ * Without it RESTART2("bootloader") is indistinguishable from a normal reboot.
++ */
++static int do_msm_restart(struct sys_off_data *data)
++{
++	const char *cmd = data->cmd;
++
++	if (msm_restart_reason && cmd) {
++		if (!strncmp(cmd, "bootloader", 10))
++			writel(IMEM_BOOTLOADER_MAGIC, msm_restart_reason);
++		else if (!strncmp(cmd, "recovery", 8))
++			writel(IMEM_RECOVERY_MAGIC, msm_restart_reason);
++	}
++
++	if (msm_ps_hold) {
++		writel(0, msm_ps_hold);
++		mdelay(10000);
++	}
++
++	return NOTIFY_DONE;
++}
++
+ static int msm_restart_probe(struct platform_device *pdev)
+ {
+ 	msm_ps_hold = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(msm_ps_hold))
+ 		return PTR_ERR(msm_ps_hold);
+ 
++	msm_restart_reason = devm_ioremap(&pdev->dev, IMEM_RESTART_REASON_PA, 4);
++	if (!msm_restart_reason)
++		dev_warn(&pdev->dev,
++			 "cannot map IMEM restart reason; bootloader reboot unavailable\n");
++	else
++		dev_info(&pdev->dev, "IMEM restart reason @%#x mapped\n",
++			 IMEM_RESTART_REASON_PA);
++
+ 	devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_RESTART,
+-				      128, do_msm_poweroff, NULL);
++				      128, do_msm_restart, NULL);
+ 
+ 	devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_POWER_OFF,
+ 				      SYS_OFF_PRIO_DEFAULT, do_msm_poweroff,

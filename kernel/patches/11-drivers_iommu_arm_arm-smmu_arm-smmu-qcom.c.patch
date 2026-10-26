@@ -1,0 +1,12 @@
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -502,6 +502,9 @@
+ 		}
+ 	}
+ 
++	dev_info(smmu->dev, "MSM-SMMU-DBG: bypass_quirk=%d bypass_cbndx=%u\n",
++		 qsmmu->bypass_quirk, qsmmu->bypass_cbndx);
++
+ 	for (i = 0; i < smmu->num_mapping_groups; i++) {
+ 		smr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(i));
+ 

@@ -1,0 +1,28 @@
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -1433,22 +1433,14 @@
+ 
+ static int __maybe_unused dpu_runtime_suspend(struct device *dev)
+ {
+-	int i;
+-	struct platform_device *pdev = to_platform_device(dev);
+-	struct msm_drm_private *priv = platform_get_drvdata(pdev);
+-	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
+-
+-	clk_bulk_disable_unprepare(dpu_kms->num_clocks, dpu_kms->clocks);
+-
+-	for (i = 0; i < dpu_kms->num_paths; i++)
+-		icc_set_bw(dpu_kms->path[i], 0, 0);
+-
+-	return 0;
++	pr_info("MSM-DBG: dpu runtime suspend (kept on, -EBUSY)\n");
++	return -EBUSY;
+ }
+ 
+ static int __maybe_unused dpu_runtime_resume(struct device *dev)
+ {
+ 	int rc = -1;
++	pr_info("MSM-DBG: dpu runtime resume\n");
+ 	struct platform_device *pdev = to_platform_device(dev);
+ 	struct msm_drm_private *priv = platform_get_drvdata(pdev);
+ 	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);

@@ -1,0 +1,205 @@
+--- a/arch/arm64/boot/dts/qcom/sdm710-meizu-x8.dts
++++ b/arch/arm64/boot/dts/qcom/sdm710-meizu-x8.dts
+@@ -19,6 +19,7 @@
+ #include <dt-bindings/clock/qcom,rpmh.h>
+ #include <dt-bindings/firmware/qcom,scm.h>
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/iio/qcom,spmi-vadc.h>
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/input/qcom,spmi-haptics.h>
+ #include <dt-bindings/leds/common.h>
+@@ -55,6 +56,53 @@
+ 		hsuart0 = &uart6;
+ 	};
+ 
++	/*
++	 * Touchscreen: Novatek NT36672A at 0x01 on the qupv3 SE9 pins
++	 * (TLMM 6/7, stock function "qup9"). Driven by i2c-gpio because the
++	 * GENI I2C / GPI-DMA path is broken on this unit: any first transfer
++	 * wedges the interconnect (hard freeze, no IRQ). Bit-banging does not
++	 * touch the QUP hardware at all.
++	 *
++	 * Stock pinctrl keeps the pair at bias-disable, i.e. the bus relies
++	 * on external pull-ups (to the touch iovcc rail). SCL = GPIO7,
++	 * SDA = GPIO6 (vendor qup9 order: SDA on the lower pin).
++	 */
++	i2c_touch: i2c-gpio {
++		compatible = "i2c-gpio";
++		scl-gpios = <&tlmm 7 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		sda-gpios = <&tlmm 6 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&qup_i2c9_gpio>;
++
++		i2c-gpio,delay-us = <2>;	/* ~100 kHz */
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		touchscreen@1 {
++			compatible = "novatek,nt36672a-ts";
++			/* chip answers at 7-bit 0x01 on this board (verified on the
++			 * GENI bus in m27); 0x62 is the vendor command address. */
++			reg = <0x01>;
++
++			interrupts-extended = <&tlmm 125 IRQ_TYPE_EDGE_FALLING>;
++			/* driver treats value 1 as "in reset" → must be active-low */
++			reset-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
++
++			pinctrl-names = "default", "sleep";
++			pinctrl-0 = <&touchscreen_default>;
++			pinctrl-1 = <&touchscreen_sleep>;
++
++			/* Stock has no plain vcc/iovcc: touch is fed from the
++			 * panel rails lcm_lab/lcm_ibb (LCDB). */
++			vcc-supply = <&lcdb_lab>;
++			iovcc-supply = <&vreg_l11a_1p8>;
++
++			touchscreen-size-x = <1080>;
++			touchscreen-size-y = <2220>;
++		};
++	};
++
+ 	/* X8's LK does NOT inject /memory into the boot DTB (stock 4.9 gets
+ 	 * the real map from XBL through a private channel), so the sdm670.dtsi
+ 	 * placeholder reg = <0 0x80000000 0 0> survives to runtime and the
+@@ -67,8 +115,8 @@
+ 		      <0x0 0x85d00000 0x0 0x100000>,   /*   1M  */
+ 		      <0x0 0x85f00000 0x0 0xc0000>,    /* 768K  */
+ 		      <0x0 0x88f00000 0x0 0x1c00000>,  /*  28M  */
+-		      <0x0 0x95c17000 0x0 0x87e9000>,  /* 135M  */
+-		      <0x0 0x9f800000 0x0 0xdeac0000>; /* 3.5G (end 0x1_7e2c_0000) */
++		      <0x0 0x95c17000 0x0 0x63e9000>,  /* 100M (ends 0x9c000000; splash 9c000000-9e400000 excluded so simplefb can ioremap) */
++		      <0x0 0x9f800000 0x0 0x60800000>; /* 1.5G (end 0x1_0000_0000): capped below 4G so bootloader SMMU 1:1 map covers eMMC DMA */
+ 	};
+ 
+ 	chosen {
+@@ -567,29 +615,13 @@
+  * in-tree driver), irq TLMM 125.
+  */
+ &i2c9 {
+-	status = "okay";
+-	clock-frequency = <400000>;
+-
+-	touchscreen@62 {
+-		compatible = "novatek,nt36672a-ts";
+-		reg = <0x62>;
+-
+-		interrupts-extended = <&tlmm 125 IRQ_TYPE_EDGE_FALLING>;
+-		reset-gpios = <&tlmm 99 GPIO_ACTIVE_HIGH>;
+-
+-		pinctrl-names = "default", "sleep";
+-		pinctrl-0 = <&touchscreen_default>;
+-		pinctrl-1 = <&touchscreen_sleep>;
+-
+-		/* Stock has no plain vcc/iovcc: touch is fed from the panel
+-		 * rails lcm_lab/lcm_ibb (LCDB); real lab output at
+-		 * &spmi_bus/pmic@3/lcdb@ec00. */
+-		vcc-supply = <&lcdb_lab>;
+-		iovcc-supply = <&vreg_l11a_1p8>;
+-
+-		touchscreen-size-x = <1080>;
+-		touchscreen-size-y = <2220>;
+-	};
++	/*
++	 * Disabled: the QUPv3 GENI/GPI-DMA path hard-wedges the SoC on the
++	 * first transfer (no GPI event, no IRQ, interconnect dead; see
++	 * research/GPI_EE_PROBE_RUNBOOK.md). The touch is driven through
++	 * i2c-gpio on the same pins instead (i2c_touch below).
++	 */
++	status = "disabled";
+ };
+ 
+ /* PMIC ARB i2c (stock aliases i2c0 = i2c@a88000) */
+@@ -681,8 +713,22 @@
+ 	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
+ 	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
+ 	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
++	/* ath10k_snoc legacy path bulk_gets 5 rails; X8 only wires ch0,
++	 * ch1 shares the same LDO19 rail. */
++	vdd-3.3-ch1-supply = <&vreg_l19a_3p3>;
+ 
+ 	qcom,snoc-host-cap-8bit-quirk;
++	/* stock cnss-daemon never sends HOST_CAP(0x34); FW rejects it with
++	 * QMI_ERR_INCOMPATIBLE_STATE(90) and then rejects MSA_INFO too.
++	 * Skip it and go straight to msa_info/msa_ready/cap like icnss did. */
++	qcom,snoc-host-cap-skip-quirk;
++
++	/* Stock icnss_get_phone_power() reads VADC_VPH_PWR and reports the
++	 * measured rail to the firmware via WLFW VBATT (0x32).  The same
++	 * channel is exposed on mainline by qcom-spmi-adc5, so hand it to
++	 * ath10k_snoc instead of reporting a hardcoded 4.2 V. */
++	io-channels = <&pm660_adc ADC5_VPH_PWR>;
++	io-channel-names = "vph_pwr";
+ };
+ 
+ &uart6 {
+@@ -938,7 +984,12 @@
+ 	 * qcom,gpio-connect = <&tlmm 80>), claimed as an interrupt below;
+ 	 * keeping the old pyxis "<80 5>" range would fail the pin request
+ 	 * (audio gap closed 2026-10-08, AUDIO_ROUTE_B risk R5 retired). */
+-	gpio-reserved-ranges = <0 4>;
++	/* 81-84: mark27 poison-page fix. Reading the TLMM CTL page of pin81
++	 * (msm_gpio_get_direction on this SoC revision) raises SError and
++	 * kills the boot at 0.147s. Mark them invalid so the gpiolib
++	 * direction sweep never touches the page. Must stay in sync with
++	 * artifacts/bootimg/MARK27_RECIPE.md. */
++	gpio-reserved-ranges = <0 4>, <81 4>;
+ 
+ 	/* GPIOs for display panel (TE 10 / reset 75, same as pyxis) */
+ 	panel_default: panel-default-state {
+@@ -1006,6 +1057,15 @@
+ 		};
+ 	};
+ 
++	/* bit-banged I2C on the qup9 pair: plain GPIO, open-drain from the
++	 * gpiod flags, external pull-ups (stock keeps bias-disable). */
++	qup_i2c9_gpio: qup-i2c9-gpio-state {
++		pins = "gpio6", "gpio7";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	/* MicroSD card-detect (stock: TLMM 96) */
+ 	sdcard_default: sdc2-cd {
+ 		pins = "gpio96";
+@@ -1070,7 +1130,7 @@
+ &mss_pil {
+ 	status = "okay";
+ 	firmware-name = "qcom/sdm710/m1852/mba.mbn",
+-			"qcom/sdm710/m1852/modem.mbn";
++			"qcom/sdm710/m1852/modem.mdt";
+ };
+ 
+ &ipa {
+@@ -1081,7 +1141,7 @@
+ };
+ 
+ &gpu {
+-	status = "okay";
++	status = "disabled";
+ };
+ 
+ &gpu_zap_shader {
+@@ -1476,3 +1536,21 @@
+ 		sarsensor_int_suspend = "/dtbo-dummy";
+ 	};
+ };
++
++/*
++ * Reboot-to-bootloader support.
++ *
++ * The generic msm-poweroff driver only writes to the pshold register; it has
++ * no IMEM handling, so RESTART2("bootloader") did nothing on this board
++ * (sdm670.dtsi has no pshold node at all, so the driver never even probed).
++ *
++ * The SDM670/SDM710 boot chain (XBL+ABL) decides between normal boot and
++ * fastboot from PON restart reason plus the IMEM restart-reason word, which
++ * msm-poweroff.c now writes (0x77665500 for "bootloader").
++ */
++/ {
++	reboot-pshold@c264000 {
++		compatible = "qcom,pshold";
++		reg = <0x0 0x0c264000 0x0 0x4>;
++	};
++};

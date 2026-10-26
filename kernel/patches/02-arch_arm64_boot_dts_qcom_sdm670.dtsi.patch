@@ -1,0 +1,46 @@
+--- a/arch/arm64/boot/dts/qcom/sdm670.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm670.dtsi
+@@ -615,6 +615,17 @@
+ 			#interrupt-cells = <2>;
+ 		};
+ 
++		wlan_smp2p_out: wlan-ap-to-modem {
++			qcom,entry-name = "wlan";
++			#qcom,smem-state-cells = <1>;
++		};
++
++		wlan_smp2p_in: wlan-modem-to-ap {
++			qcom,entry-name = "wlan";
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
++
+ 		ipa_smp2p_out: ipa-ap-to-modem {
+ 			qcom,entry-name = "ipa";
+ 			#qcom,smem-state-cells = <1>;
+@@ -792,6 +803,8 @@
+ 				     <GIC_SPI 644 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "hc_irq", "pwr_irq";
+ 
++			iommus = <&apps_smmu 0x140 0xf>;
++
+ 			clocks = <&gcc GCC_SDCC1_AHB_CLK>,
+ 				 <&gcc GCC_SDCC1_APPS_CLK>,
+ 				 <&rpmhcc RPMH_CXO_CLK>,
+@@ -803,7 +816,6 @@
+ 			interconnect-names = "sdhc-ddr", "cpu-sdhc";
+ 			operating-points-v2 = <&sdhc1_opp_table>;
+ 
+-			iommus = <&apps_smmu 0x140 0xf>;
+ 
+ 			pinctrl-names = "default", "sleep";
+ 			pinctrl-0 = <&sdc1_state_on>;
+@@ -2428,7 +2440,7 @@
+ 				compatible = "snps,dwc3";
+ 				reg = <0 0x0a600000 0 0xcd00>;
+ 				interrupts = <GIC_SPI 133 IRQ_TYPE_LEVEL_HIGH>;
+-				iommus = <&apps_smmu 0x740 0>;
++				iommus = <&apps_smmu 0x740 0x0>;
+ 				snps,dis_u2_susphy_quirk;
+ 				snps,dis_enblslpm_quirk;
+ 				phys = <&usb_1_hsphy>;

@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -172,6 +172,8 @@
+ 	if (ret)
+ 		goto err_msm_uninit;
+ 
++	pr_info("MSM-DBG: drm_dev_register done\n");
++
+ 	ret = msm_debugfs_late_init(ddev);
+ 	if (ret)
+ 		goto err_msm_uninit;

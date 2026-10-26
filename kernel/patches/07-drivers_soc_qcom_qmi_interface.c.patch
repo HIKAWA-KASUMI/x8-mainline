@@ -1,0 +1,13 @@
+--- a/drivers/soc/qcom/qmi_interface.c
++++ b/drivers/soc/qcom/qmi_interface.c
+@@ -485,6 +485,10 @@
+ 
+ 	hdr = buf;
+ 
++	pr_info("QMITRACE type=%u msg_id=0x%02x txn=%u len=%zu\n",
++		hdr->type, le16_to_cpu(hdr->msg_id),
++		le16_to_cpu(hdr->txn_id), len);
++
+ 	/* If this is a response, find the matching transaction handle */
+ 	if (hdr->type == QMI_RESPONSE) {
+ 		mutex_lock(&qmi->txn_lock);

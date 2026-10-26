@@ -1,0 +1,241 @@
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -62,6 +62,14 @@
+ module_param(disable_bypass, bool, S_IRUGO);
+ MODULE_PARM_DESC(disable_bypass,
+ 	"Disable bypass streams such that incoming transactions from devices that are not attached to an iommu domain will report an abort back to the device and will not be allowed to pass through the SMMU.");
++static bool smr_test;
++module_param(smr_test, bool, 0600);
++MODULE_PARM_DESC(smr_test,
++	"Run the diagnostic SMR mask probe at probe time (default: off)");
++static bool skip_reset;
++module_param(skip_reset, bool, 0600);
++MODULE_PARM_DESC(skip_reset,
++	"Skip the SMMU hardware reset at probe, keeping bootloader state");
+ 
+ #define s2cr_init_val (struct arm_smmu_s2cr){				\
+ 	.type = disable_bypass ? S2CR_TYPE_FAULT : S2CR_TYPE_BYPASS,	\
+@@ -1017,15 +1025,23 @@
+ 	 * bits are set, so check each one separately. We can reject
+ 	 * masters later if they try to claim IDs outside these masks.
+ 	 */
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smr test start idx=%d streamid_mask=%x\n",
++		 i, smmu->streamid_mask);
+ 	smr = FIELD_PREP(ARM_SMMU_SMR_ID, smmu->streamid_mask);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_SMR(i), smr);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smr w1 %08x done\n", smr);
+ 	smr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(i));
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smr r1 %08x\n", smr);
+ 	smmu->streamid_mask = FIELD_GET(ARM_SMMU_SMR_ID, smr);
+ 
+ 	smr = FIELD_PREP(ARM_SMMU_SMR_MASK, smmu->streamid_mask);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_SMR(i), smr);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smr w2 %08x done\n", smr);
+ 	smr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(i));
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smr r2 %08x\n", smr);
+ 	smmu->smr_mask_mask = FIELD_GET(ARM_SMMU_SMR_MASK, smr);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smr test done mask=%x\n",
++		 smmu->smr_mask_mask);
+ }
+ 
+ static int arm_smmu_find_sme(struct arm_smmu_device *smmu, u16 id, u16 mask)
+@@ -1658,11 +1674,95 @@
+ 	}
+ };
+ 
++/*
++ * MSM X8 bring-up: when reset is skipped, the bootloader's SMR/S2CR state
++ * stays live. qcom_smmu_cfg_probe() preserved the boot SMRs, but the
++ * hardware still translates those streams through bootloader context banks
++ * with stale page tables, so kernel DMA buffers outside them fault (seen on
++ * eMMC SID 0x140) and reset the SoC. Switch only the explicitly listed
++ * SIDs to bypass; other boot streams (display, USB, GMU) may carry live
++ * traffic and must not be touched.
++ */
++static char bypass_sids[64] = "";
++module_param_string(bypass_sids, bypass_sids, sizeof(bypass_sids), 0600);
++MODULE_PARM_DESC(bypass_sids,
++	"Comma-separated SIDs to force to bypass when skip_reset is set");
++
++static bool arm_smmu_sid_selected(u32 sid, u32 mask)
++{
++	char buf[sizeof(bypass_sids)], *p = buf, *tok;
++
++	strscpy(buf, bypass_sids, sizeof(buf));
++	while ((tok = strsep(&p, ",")) != NULL) {
++		unsigned long val;
++
++		if (!*tok)
++			continue;
++		if (kstrtoul(tok, 0, &val))
++			continue;
++		if (((u32)val & ~mask) == sid)
++			return true;
++	}
++	return false;
++}
++
++static void arm_smmu_bypass_boot_streams(struct arm_smmu_device *smmu)
++{
++	int i, changed = 0;
++
++	if (!smmu->smrs)
++		return;
++
++	for (i = 0; i < smmu->num_mapping_groups; ++i) {
++		u32 s2cr;
++		unsigned int type;
++
++		if (!smmu->smrs[i].valid)
++			continue;
++
++		s2cr = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_S2CR(i));
++		type = FIELD_GET(ARM_SMMU_S2CR_TYPE, s2cr);
++		dev_info(smmu->dev,
++			 "MSM-SMMU-DBG: boot stream[%d] SID=0x%x mask=0x%x SMR=%08x S2CR=%08x type=%u cb=%u\n",
++			 i, smmu->smrs[i].id, smmu->smrs[i].mask,
++			 arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_SMR(i)),
++			 s2cr, type, FIELD_GET(ARM_SMMU_S2CR_CBNDX, s2cr));
++
++		if (type == S2CR_TYPE_BYPASS)
++			continue;
++		if (!arm_smmu_sid_selected(smmu->smrs[i].id,
++					   smmu->smrs[i].mask))
++			continue;
++
++		/* Mirror arm_smmu_master_install_s2crs(): bypass with cbndx 0 */
++		smmu->s2crs[i].type = S2CR_TYPE_BYPASS;
++		smmu->s2crs[i].privcfg = S2CR_PRIVCFG_DEFAULT;
++		smmu->s2crs[i].cbndx = 0;
++		arm_smmu_write_s2cr(smmu, i);
++		changed++;
++	}
++	dev_info(smmu->dev, "MSM-SMMU-DBG: boot streams bypassed (changed=%d)\n",
++		 changed);
++}
++
+ static void arm_smmu_device_reset(struct arm_smmu_device *smmu)
+ {
+ 	int i;
+ 	u32 reg;
+ 
++	dev_info(smmu->dev, "MSM-SMMU-DBG: reset begin\n");
++
++	/*
++	 * Quiesce client access before rewriting SMR/S2CR: the bootloader
++	 * may still have live clients (display) translating through the
++	 * SMMU, and reconfiguring a live SMMU can fault their traffic.
++	 */
++	reg = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_sCR0);
++	reg |= ARM_SMMU_sCR0_CLIENTPD;
++	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_sCR0, reg);
++	arm_smmu_tlb_sync_global(smmu);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: quiesced sCR0=%08x\n", reg);
++
+ 	/* clear global FSR */
+ 	reg = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_sGFSR);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_sGFSR, reg);
+@@ -1673,16 +1773,19 @@
+ 	 */
+ 	for (i = 0; i < smmu->num_mapping_groups; ++i)
+ 		arm_smmu_write_sme(smmu, i);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: smes written\n");
+ 
+ 	/* Make sure all context banks are disabled and clear CB_FSR  */
+ 	for (i = 0; i < smmu->num_context_banks; ++i) {
+ 		arm_smmu_write_context_bank(smmu, i);
+ 		arm_smmu_cb_write(smmu, i, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
+ 	}
++	dev_info(smmu->dev, "MSM-SMMU-DBG: cbs reset\n");
+ 
+ 	/* Invalidate the TLB, just in case */
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_TLBIALLH, QCOM_DUMMY_VAL);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_TLBIALLNSNH, QCOM_DUMMY_VAL);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: tlb invalidated\n");
+ 
+ 	reg = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_sCR0);
+ 
+@@ -1718,6 +1821,7 @@
+ 	/* Push the button */
+ 	arm_smmu_tlb_sync_global(smmu);
+ 	arm_smmu_gr0_write(smmu, ARM_SMMU_GR0_sCR0, reg);
++	dev_info(smmu->dev, "MSM-SMMU-DBG: reset done sCR0=%08x\n", reg);
+ }
+ 
+ static int arm_smmu_id_size_to_bits(int size)
+@@ -2189,9 +2293,15 @@
+ 	if (err)
+ 		return err;
+ 
++	dev_info(dev, "MSM-SMMU-DBG: probe begin, num_irqs=%d global=%u\n",
++		 num_irqs, global_irqs);
++
+ 	err = arm_smmu_device_cfg_probe(smmu);
+ 	if (err)
+ 		return err;
++	dev_info(dev, "MSM-SMMU-DBG: cfg ok v%d groups=%d cbs=%d\n",
++		 smmu->version, smmu->num_mapping_groups,
++		 smmu->num_context_banks);
+ 
+ 	if (smmu->version == ARM_SMMU_V2) {
+ 		if (smmu->num_context_banks > smmu->num_context_irqs) {
+@@ -2227,10 +2337,40 @@
+ 	platform_set_drvdata(pdev, smmu);
+ 
+ 	/* Check for RMRs and install bypass SMRs if any */
+-	arm_smmu_rmr_install_bypass_smr(smmu);
++	if (!skip_reset)
++		arm_smmu_rmr_install_bypass_smr(smmu);
++
++	if (skip_reset) {
++		u32 scr0;
+ 
+-	arm_smmu_device_reset(smmu);
+-	arm_smmu_test_smr_masks(smmu);
++		dev_info(dev, "MSM-SMMU-DBG: reset SKIPPED, bootloader state kept\n");
++		/*
++		 * With arm_smmu_rmr_install_bypass_smr() also skipped above,
++		 * the client port was never disabled and no SMR was touched,
++		 * so bootloader live traffic (eMMC, display, USB) keeps
++		 * translating exactly as before. Only report sCR0 here, and
++		 * only force the explicitly selected SIDs to bypass.
++		 */
++		scr0 = arm_smmu_gr0_read(smmu, ARM_SMMU_GR0_sCR0);
++		dev_info(dev, "MSM-SMMU-DBG: sCR0 0x%x (untouched)\n", scr0);
++		arm_smmu_bypass_boot_streams(smmu);
++	} else {
++		arm_smmu_device_reset(smmu);
++		dev_info(dev, "MSM-SMMU-DBG: reset returned\n");
++	}
++	if (smr_test) {
++		arm_smmu_test_smr_masks(smmu);
++		dev_info(dev, "MSM-SMMU-DBG: smr test done\n");
++	} else {
++		/*
++		 * Without the diagnostic SMR test, accept the full SID width
++		 * as the supported mask, otherwise masters whose DT entry uses
++		 * a nonzero mask (e.g. venus 0x8) fail probe with -EINVAL.
++		 */
++		smmu->smr_mask_mask = smmu->streamid_mask;
++		dev_info(dev, "MSM-SMMU-DBG: smr test skipped, mask=0x%x\n",
++			 smmu->smr_mask_mask);
++	}
+ 
+ 	err = iommu_device_sysfs_add(&smmu->iommu, smmu->dev, NULL,
+ 				     "smmu.%pa", &smmu->ioaddr);
+@@ -2243,6 +2383,7 @@
+ 		iommu_device_sysfs_remove(&smmu->iommu);
+ 		return dev_err_probe(dev, err, "Failed to register iommu\n");
+ 	}
++	dev_info(dev, "MSM-SMMU-DBG: iommu registered\n");
+ 
+ 	/*
+ 	 * We want to avoid touching dev->power.lock in fastpaths unless
+@@ -2256,6 +2397,7 @@
+ 		arm_smmu_rpm_use_autosuspend(smmu);
+ 	}
+ 
++	dev_info(dev, "MSM-SMMU-DBG: probe complete\n");
+ 	return 0;
+ }
+ 

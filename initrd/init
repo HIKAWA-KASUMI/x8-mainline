@@ -1,0 +1,317 @@
+#!/bin/sh
+# shellcheck disable=SC1091
+
+# === X8 watchdog takeover: LK arms the APSS watchdog with a short window.
+# Without a kernel driver owning it the SoC hard-resets ~18 s after boot,
+# which used to look like a silent death right after the USB gadget came up.
+[ -e /lib/qcom-wdt.ko ] && insmod /lib/qcom-wdt.ko && echo WDT-TAKENOVER > /dev/kmsg 2>/dev/null
+
+# === X8 mark6: /proc/x8mark stage probes (no /dev/mem, no fallback reboot) ===
+X8M() { echo "$1" > /proc/x8mark 2>/dev/null; }
+X8E() { echo "X8STAGE-$1@$(/bin/busybox cut -d. -f1 /proc/uptime 2>/dev/null || echo '?')s" > /dev/console 2>/dev/null; }
+X8E 1
+# === end X8 mark6 top ===
+
+IN_CI="false"
+
+[ -e /hooks/10-verbose-initfs.sh ] && set -x
+
+[ -e /hooks/05-ci.sh ] && IN_CI="true"
+
+[ -e /etc/unudhcpd.conf ] && . /etc/unudhcpd.conf
+. ./init_functions.sh
+show_splash() { :; }
+. /usr/share/misc/source_deviceinfo
+[ -e /etc/os-release ] && . /etc/os-release
+# provide a default for os-release's VERSION in case the file doesn't exist
+VERSION="${VERSION:-unknown}"
+
+# This is set during packaging and is used when triaging bug reports
+INITRAMFS_PKG_VERSION="2.6.1-r0"
+
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+/bin/busybox --install -s
+/bin/busybox-extras --install -s
+
+# Mount everything, set up logging, modules, mdev
+mount_proc_sys_dev
+setup_log
+setup_firmware_path
+printf '=R1 init-start\n' > /proc/x8mark 2>/dev/null
+
+# === X8 LK-path probe 2026-10-18: persistent flash markers + poweroff test ===
+X8UP() { cut -d. -f1 /proc/uptime 2>/dev/null || echo '?'; }
+X8MISC() { for m in /dev/mmcblk1p46 /dev/mmcblk0p46; do [ -b "$m" ] && { echo "$m"; return; }; done; }
+X8W() { _m="$(X8MISC)"; [ -n "$_m" ] || return 0; printf '%-56s' "$2" | dd of="$_m" bs=1 seek=$((0x80000 + $1 * 256)) conv=notrunc 2>/dev/null; sync; }
+X8W 0 "X8LIVE:init-start@$(X8UP)s"
+# === end X8 probe ===
+
+# === X8 mark5 stage2: /proc mark + full log dump ===
+X8M 21
+X8E 2
+{
+	echo '=== X8DUMP 1/4 cmdline+uptime ==='
+	cat /proc/cmdline
+	echo "uptime=$(cut -d. -f1 /proc/uptime)s"
+	echo '=== X8DUMP 2/4 dmesg tail 70 ==='
+	dmesg | tail -n 70
+	echo '=== X8DUMP 3/4 mmc/sdhci/clk/reg/phy/err ==='
+	dmesg | grep -iE 'mmc|sdhci|sdcc|ufs|regulator|clk|phy|defer|probe|error|fail|warn' | tail -n 22
+	echo '=== X8DUMP 4/4 sdhci drivers + mmc hosts ==='
+	ls /sys/bus/platform/drivers/ 2>/dev/null | grep -iE 'sdhci|sdcc'
+	ls /sys/class/mmc_host 2>&1
+	echo '=== X8DUMP END ==='
+} > /dev/console 2>&1
+printf '181\n' > /proc/x8mark 2>/dev/null
+printf '180\n' > /proc/x8mark 2>/dev/null
+# === X8 mark20: dmesg -> screen text ===
+printf '=R2 dmesg-tail\n' > /proc/x8mark 2>/dev/null
+dmesg | tail -n 13 | while IFS= read -r l; do printf '=%s\n' "$(printf '%.80s' "$l")" > /proc/x8mark; done
+printf '=R2 err-warn\n' > /proc/x8mark 2>/dev/null
+dmesg | grep -iE 'mmc|sdhci|sdcc|ufs|regulator|clk|phy|defer|probe|error|fail|warn' | tail -n 10 | while IFS= read -r l; do printf '=%s\n' "$(printf '%.80s' "$l")" > /proc/x8mark; done
+# === end mark20 ===
+# === end X8 mark5 stage2 ===
+
+if [ "$IN_CI" = "false" ]; then
+	# shellcheck disable=SC2154
+	load_modules /lib/modules/initramfs.load "libcomposite"
+	setup_framebuffer
+	show_splash "Loading..."
+	setup_mdev
+	setup_dynamic_partitions "${deviceinfo_super_partitions:=}"
+	mount_subpartitions
+else
+	# loads all modules
+	setup_udev
+fi
+run_hooks /hooks
+
+# === X8 mark5 stage: hooks done ===
+X8M 25
+X8E 6
+# === end X8 mark5 hooks stage ===
+
+if [ "$IN_CI" = "true" ]; then
+	echo "PMOS: CI tests done, disabling console and looping forever"
+	dmesg -n 1
+	fail_halt_boot
+fi
+
+X8M 22
+X8E 3
+
+# Always run dhcp daemon/usb networking for now (later this should only
+# be enabled, when having the debug-shell hook installed for debugging,
+# or get activated after the initramfs is done with an OpenRC service).
+X8M 40
+ls /sys/class/watchdog 2>/dev/null | while read w; do echo "X8MARK wdt:$w state=$(cat /sys/class/watchdog/$w/state 2>/dev/null)" > /proc/x8mark; done
+dmesg | grep -iE 'wdt|watchdog' | tail -n 3 | while read l; do echo "X8MARK d:$(echo "$l" | cut -c1-70)" > /proc/x8mark; done
+setup_usb_network
+X8M 41
+start_unudhcpd
+X8M 42
+# === X8 probe stage 2 ===
+X8W 2 "X8LIVE:usb-stage@$(X8UP)s"
+X8M 43
+# === end X8 probe stage 2 ===
+# === DEBUG PATCH: telnetd + auto-diagnosis ===
+echo "MARKER: before telnetd" >> /pmOS_init.log
+X8M 44
+echo "DEBUG-INIT: starting telnetd"
+telnetd -l /bin/sh
+sleep 2
+echo "MARKER: after telnetd, checking..." >> /pmOS_init.log
+if pidof telnetd >/dev/null 2>&1; then
+    echo "MARKER: telnetd is running (pid $(pidof telnetd))" >> /pmOS_init.log
+else
+    echo "MARKER: telnetd NOT running!" >> /pmOS_init.log
+fi
+netstat -tlnp >> /pmOS_init.log 2>&1
+echo "DEBUG-INIT: telnetd started, capturing diagnostics"
+{
+  echo "=== ps aux ==="
+  ps aux
+  echo
+  echo "=== netstat -tlnp ==="
+  netstat -tlnp
+  echo
+  echo "=== telnetd processes ==="
+  pidof telnetd
+  ps | grep telnetd
+  echo
+  echo "=== mount ==="
+  mount
+} > /tmp/telnetd_diag.txt 2>&1
+X8M 45
+# === END DEBUG PATCH ===
+
+
+
+
+
+# [x8-skip] wait_boot_partition
+# [x8-skip] mount_boot_partition /boot
+# [x8-skip] extract_initramfs_extra /boot/initramfs-extra
+setup_udev
+# [x8-skip] run_hooks /hooks-extra
+
+# For testing the mass storage gadget log export function. We use a flag
+# file on /boot so that we can test it on all devices as modifying the
+# kernel cmdline is not always possible.
+if false; then
+	echo "PMOS: Exporting logs via mass storage gadget"
+	show_splash "Exporting boot logs..."
+	# Delete the flag so we don't soft-brick the device by always booting
+	# to the log export mode.
+	mount -o remount,rw /boot
+	rm -f /boot/.pmos_export_logs
+	fail_halt_boot
+fi
+
+echo "MARKER: >>> before wait_root_partition" >> /pmOS_init.log
+X8M 23
+X8E 4
+# === X8 mark6: mmc state ladder (wait up to 30s for late probe) ===
+_i=0
+while [ $_i -lt 30 ]; do
+	ls /dev/mmcblk[0-9] >/dev/null 2>&1 && break
+	sleep 1
+	_i=$((_i + 1))
+	printf '%d\n' $((180 + (_i % 8))) > /proc/x8mark 2>/dev/null
+done
+mount -t debugfs none /sys/kernel/debug 2>/dev/null
+[ -e /sys/bus/platform/devices/7c4000.mmc ] && X8M 26
+[ -e /sys/bus/platform/devices/7c4000.mmc/driver ] && X8M 27
+[ -e /sys/kernel/debug/devices_deferred ] && grep -q 7c4000.mmc /sys/kernel/debug/devices_deferred 2>/dev/null && X8M 28
+[ -d /sys/class/mmc_host/mmc0 ] && X8M 29
+ls /dev/mmcblk[0-9] >/dev/null 2>&1 && X8M 30
+blkid --uuid 9ad433f1-d3e8-40b0-9825-d8033ae9ff21 >/dev/null 2>&1 && X8M 31
+# === end X8 mark6 ladder ===
+# === X8 mark23: 探测失败原因挖掘 ===
+_m23=0
+while [ -z "$(blkid --uuid 9ad433f1-d3e8-40b0-9825-d8033ae9ff21 2>/dev/null)" ] && [ $_m23 -lt 6 ]; do
+	printf '=M23 pass@%ss
+' "$(cut -d. -f1 /proc/uptime 2>/dev/null || echo '?')" > /proc/x8mark
+	sleep 5
+	_m23=$((_m23 + 1))
+done
+# === end mark23 ===
+wait_root_partition
+echo "MARKER: <<< after wait_root_partition" >> /pmOS_init.log
+# [x8-skip] delete_old_install_partition
+echo "MARKER: after delete_old_install_partition" >> /pmOS_init.log
+# [x8-skip] resize_root_partition
+echo "MARKER: after resize_root_partition" >> /pmOS_init.log
+unlock_root_partition
+echo "MARKER: after unlock_root_partition" >> /pmOS_init.log
+# [x8-skip] resize_root_filesystem
+echo "MARKER: after resize_root_filesystem" >> /pmOS_init.log
+mount_root_partition
+echo "MARKER: after mount_root_partition" >> /pmOS_init.log
+
+# === X8 RECOVERY: remove the private-patched arm_smmu.ko that breaks eMMC ===
+if [ -f /sysroot/lib/modules/7.1.3-sdm670/kernel/drivers/iommu/arm/arm-smmu/arm_smmu.ko ]; then
+	echo "MARKER: removing arm_smmu.ko" >> /pmOS_init.log
+	mount -o remount,rw /sysroot
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/kernel/drivers/iommu/arm/arm-smmu/arm_smmu.ko
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/kernel/drivers/iommu/arm/arm-smmu/arm_smmu.ko.*
+	# purge any depmod references
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.dep
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.dep.bin
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.alias
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.alias.bin
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.softdep
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.symbols
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.symbols.bin
+	rm -f /sysroot/lib/modules/7.1.3-sdm670/modules.builtin.bin
+	echo "MARKER: arm_smmu.ko removed, modules.dep purged" >> /pmOS_init.log
+fi
+# also blacklist it for this boot in case a copy remains
+mkdir -p /sysroot/etc/modprobe.d
+printf 'blacklist arm_smmu\ninstall arm_smmu /bin/true\n' > /sysroot/etc/modprobe.d/x8-block-smmu.conf
+sync
+echo "MARKER: x8 recovery done" >> /pmOS_init.log
+# keep a copy of the marker log somewhere persistent for post-mortem
+cp /pmOS_init.log /sysroot/pmOS_init.log 2>/dev/null
+sync
+
+# Mount boot partition into sysroot, so we do not depend on /etc/fstab, as
+# not all old installations have a proper /etc/fstab file. See #2800
+umount /boot
+mount_boot_partition /sysroot/boot "rw"
+
+init="/sbin/init"
+setup_bootchart2
+
+# === X8 WIFI FIRMWARE STAGING (initrd stage) ===
+# Only stages firmware. The modem/rmtfs/MSS bringup belongs to rootfs services
+# (/etc/init.d/rmtfs + /etc/init.d/x8wifi) so there is exactly one owner.
+# Starting rmtfs here leaves an orphan holding the QRTR socket across
+# switch_root, which makes the rootfs rmtfs fail with "bind(14): Address in use".
+x8wifi_log=/x8wifi.log
+: > "$x8wifi_log"
+x8log() { echo "$(cut -d. -f1 /proc/uptime)s: $*" >> "$x8wifi_log"; }
+
+x8log "=== firmware staging begin ==="
+
+fwpart=""
+for p in $(blkid -t LABEL=modem -o device 2>/dev/null) /dev/mmcblk1p21 /dev/mmcblk0p21; do
+	[ -b "$p" ] && { fwpart="$p"; break; }
+done
+x8log "firmware partition candidate: ${fwpart:-none}"
+if [ -n "$fwpart" ]; then
+	mkdir -p /firmware
+	mount -o ro "$fwpart" /firmware 2>>"$x8wifi_log" || x8log "mount $fwpart failed"
+	if [ -d /firmware/image ]; then
+		x8log "firmware image dir present"
+		mkdir -p /lib/firmware/qcom/sdm710/m1852
+		cd /lib/firmware/qcom/sdm710/m1852 || true
+		for f in /firmware/image/*; do
+			b=$(basename "$f")
+			[ -s "$b" ] && [ ! -L "$b" ] && continue
+			ln -sfn "$f" "$b" 2>/dev/null || cp -f "$f" "$b" 2>/dev/null
+		done
+		# the driver asks for modem.mbn but the blob set is split (modem.mdt + bNN)
+		[ -e modem.mbn ] || ln -sfn modem.mdt modem.mbn 2>/dev/null
+		[ -e modem.mbn ] || cp -f modem.mdt modem.mbn 2>/dev/null
+		x8log "firmware linked: $(ls -1 | wc -l) entries"
+		cd / || true
+	fi
+fi
+
+# Expose the staged firmware tree to the rootfs, where the services run.
+mkdir -p /sysroot/lib/firmware
+ln -sfn /firmware /sysroot/firmware 2>/dev/null
+
+x8log "=== firmware staging end ==="
+cp "$x8wifi_log" /sysroot/x8wifi-initrd.log 2>/dev/null
+sync
+# === END X8 WIFI FIRMWARE STAGING ===
+
+
+# Switch root
+# === 条件导出: 如果存在/tmp/export_please就导出日志 ===
+if [ -f /tmp/export_please ]; then
+    echo "MARKER: manual export requested" >> /pmOS_init.log
+    export_logs
+fi
+
+# killall telnetd mdev udevd msm-fb-refresher 2>/dev/null
+
+# === X8 mark5 stage: pre-switchroot ===
+X8M 24
+X8E 5
+printf '=R3 pre-switchroot\n' > /proc/x8mark 2>/dev/null
+printf '183\n' > /proc/x8mark 2>/dev/null
+X8W 3 "X8LIVE:pre-switchroot@$(X8UP)s"
+# === end X8 mark5 stage ===
+
+# shellcheck disable=SC2093
+exec switch_root /sysroot "$init"
+
+echo "MARKER: switch_root failed!" >> /pmOS_init.log
+export_logs
+echo "ERROR: switch_root failed!"
+echo "Looping forever. Install and use the debug-shell hook to debug this."
+echo "For more information, see <https://postmarketos.org/debug-shell>"
+fail_halt_boot

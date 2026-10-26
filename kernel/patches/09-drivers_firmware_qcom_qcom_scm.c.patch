@@ -1,0 +1,10 @@
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -1407,6 +1407,7 @@
+ 		destvm->perm = cpu_to_le32(newvm->perm);
+ 		destvm->ctx = 0;
+ 		destvm->ctx_size = 0;
++		destvm->unused = 0;
+ 		next_vm |= BIT(newvm->vmid);
+ 	}
+ 

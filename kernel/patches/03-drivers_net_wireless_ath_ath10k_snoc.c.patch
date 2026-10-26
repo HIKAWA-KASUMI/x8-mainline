@@ -1,0 +1,776 @@
+--- a/drivers/net/wireless/ath/ath10k/snoc.c
++++ b/drivers/net/wireless/ath/ath10k/snoc.c
+@@ -6,6 +6,7 @@
+ 
+ #include <linux/bits.h>
+ #include <linux/clk.h>
++#include <linux/iio/consumer.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -29,6 +30,201 @@
+ #define CE_POLL_PIPE 4
+ #define ATH10K_SNOC_WAKE_IRQ 2
+ 
++static bool skip_host_cap;
++module_param(skip_host_cap, bool, 0644);
++MODULE_PARM_DESC(skip_host_cap, "Skip QMI HOST_CAP request (0x34)");
++
++bool ath10k_snoc_mode_probe;
++EXPORT_SYMBOL(ath10k_snoc_mode_probe);
++module_param_named(mode_probe, ath10k_snoc_mode_probe, bool, 0644);
++MODULE_PARM_DESC(mode_probe, "Send WLFW WLAN_MODE req (MISSION) at end of server_arrive, before FW_READY");
++
++bool ath10k_snoc_msa_skip_secure;
++EXPORT_SYMBOL(ath10k_snoc_msa_skip_secure);
++module_param_named(msa_skip_secure, ath10k_snoc_msa_skip_secure, bool, 0644);
++MODULE_PARM_DESC(msa_skip_secure, "Skip SCM permission remap for secure MSA regions, keep going for the rest");
++
++bool ath10k_snoc_msa_fixed_perm;
++EXPORT_SYMBOL(ath10k_snoc_msa_fixed_perm);
++module_param_named(msa_fixed_perm, ath10k_snoc_msa_fixed_perm, bool, 0644);
++MODULE_PARM_DESC(msa_fixed_perm, "Skip SCM MSA permission remap (uses fixed XPU perms)");
++
++bool ath10k_snoc_skip_feature_mask;
++EXPORT_SYMBOL(ath10k_snoc_skip_feature_mask);
++module_param_named(skip_feature_mask, ath10k_snoc_skip_feature_mask, bool, 0644);
++MODULE_PARM_DESC(skip_feature_mask, "Skip dynamic feature mask (0x3b) request");
++
++bool ath10k_snoc_skip_cal_report;
++EXPORT_SYMBOL(ath10k_snoc_skip_cal_report);
++module_param_named(skip_cal_report, ath10k_snoc_skip_cal_report, bool, 0644);
++MODULE_PARM_DESC(skip_cal_report, "Skip CAL_REPORT (0x26) after BDF download");
++
++bool ath10k_snoc_cal_ind_enable;
++EXPORT_SYMBOL(ath10k_snoc_cal_ind_enable);
++module_param_named(cal_ind_enable, ath10k_snoc_cal_ind_enable, bool, 0644);
++MODULE_PARM_DESC(cal_ind_enable, "Enable CAL download/update indications (0x11/0x12); stock does not");
++
++bool ath10k_snoc_fw_init_done_ind;
++EXPORT_SYMBOL(ath10k_snoc_fw_init_done_ind);
++module_param_named(fw_init_done_ind, ath10k_snoc_fw_init_done_ind, bool, 0644);
++MODULE_PARM_DESC(fw_init_done_ind, "Enable FW_INIT_DONE (0x38) indication; reveals platform_init progress");
++
++bool ath10k_snoc_req_mem_ind;
++EXPORT_SYMBOL(ath10k_snoc_req_mem_ind);
++module_param_named(req_mem_ind, ath10k_snoc_req_mem_ind, bool, 0644);
++MODULE_PARM_DESC(req_mem_ind, "Enable REQUEST_MEM(0x35)/MEM_READY(0x37) indications");
++
++bool ath10k_snoc_ini_fwlog;
++EXPORT_SYMBOL(ath10k_snoc_ini_fwlog);
++module_param_named(ini_fwlog, ath10k_snoc_ini_fwlog, bool, 0644);
++MODULE_PARM_DESC(ini_fwlog, "Send INI_REQ(0x2f) after ind_register to enable FW-side logging");
++bool ath10k_snoc_daemon_id;
++EXPORT_SYMBOL(ath10k_snoc_daemon_id);
++module_param_named(daemon_id, ath10k_snoc_daemon_id, bool, 0644);
++MODULE_PARM_DESC(daemon_id, "Use cnss-daemon client_id 'KNEN' (0x4b4e454e) instead of icnss 'KNEL' (0x4b4e454c)");
++
++char *ath10k_snoc_mac_addr;
++EXPORT_SYMBOL(ath10k_snoc_mac_addr);
++module_param_named(mac_addr, ath10k_snoc_mac_addr, charp, 0644);
++MODULE_PARM_DESC(mac_addr, "WLAN MAC address to send via QMI MAC_ADDR(0x33), e.g. aa:bb:cc:dd:ee:ff");
++
++int ath10k_snoc_mode_override = -1;
++EXPORT_SYMBOL(ath10k_snoc_mode_override);
++module_param_named(mode_override, ath10k_snoc_mode_override, int, 0644);
++MODULE_PARM_DESC(mode_override, "Override WLFW WLAN_MODE value (-1 = normal; 4 = OFF)");
++
++char *ath10k_snoc_host_version;
++EXPORT_SYMBOL(ath10k_snoc_host_version);
++module_param_named(host_version, ath10k_snoc_host_version, charp, 0644);
++MODULE_PARM_DESC(host_version, "WLAN_CFG host_version string (stock qcacld uses 5.1.1.50S); empty = don't send");
++
++bool ath10k_snoc_ini_fwlog_ce;
++EXPORT_SYMBOL(ath10k_snoc_ini_fwlog_ce);
++module_param_named(ini_fwlog_ce, ath10k_snoc_ini_fwlog_ce, bool, 0644);
++MODULE_PARM_DESC(ini_fwlog_ce, "Use CE mode (1) instead of DIAG mode (0) for INI fwlog");
++
++bool ath10k_snoc_skip_bdf;
++EXPORT_SYMBOL(ath10k_snoc_skip_bdf);
++module_param_named(skip_bdf, ath10k_snoc_skip_bdf, bool, 0644);
++MODULE_PARM_DESC(skip_bdf, "Skip BDF download (0x25); stock icnss never sends BDF before FW_READY");
++
++int ath10k_snoc_xo_cal_force = -1;
++EXPORT_SYMBOL(ath10k_snoc_xo_cal_force);
++module_param_named(xo_cal_force, ath10k_snoc_xo_cal_force, int, 0644);
++MODULE_PARM_DESC(xo_cal_force, "Force xo_cal_data value and mark XO cal supported (-1 = use DT/default)");
++
++u32 ath10k_snoc_athdiag_addr;
++EXPORT_SYMBOL(ath10k_snoc_athdiag_addr);
++module_param_named(athdiag_addr, ath10k_snoc_athdiag_addr, uint, 0644);
++MODULE_PARM_DESC(athdiag_addr, "Read this FW address via QMI ATHDIAG_READ (0x30) after cal_report");
++
++u32 ath10k_snoc_athdiag_memtype;
++EXPORT_SYMBOL(ath10k_snoc_athdiag_memtype);
++module_param_named(athdiag_memtype, ath10k_snoc_athdiag_memtype, uint, 0644);
++MODULE_PARM_DESC(athdiag_memtype, "ATH10K athdiag mem_type (0=MSA, 1=DDR)");
++
++u32 ath10k_snoc_athdiag_len = 64;
++EXPORT_SYMBOL(ath10k_snoc_athdiag_len);
++module_param_named(athdiag_len, ath10k_snoc_athdiag_len, uint, 0644);
++MODULE_PARM_DESC(athdiag_len, "Length for ATHDIAG_READ (max 6144)");
++
++/*
++ * Repeatable ATHDIAG read.  Writing a non-zero value here triggers one
++ * ATHDIAG_READ of athdiag_addr/athdiag_len/athdiag_memtype at the current
++ * time (not just after cal_report) and the value is cleared afterwards.
++ */
++static int ath10k_snoc_athdiag_trigger_set(const char *val,
++					   const struct kernel_param *kp);
++static const struct kernel_param_ops ath10k_snoc_athdiag_trigger_ops = {
++	.set = ath10k_snoc_athdiag_trigger_set,
++	.get = param_get_int,
++};
++static int ath10k_snoc_athdiag_trigger;
++module_param_cb(athdiag_trigger, &ath10k_snoc_athdiag_trigger_ops,
++		&ath10k_snoc_athdiag_trigger, 0644);
++MODULE_PARM_DESC(athdiag_trigger, "Write 1 to run one ATHDIAG_READ now");
++
++unsigned long long ath10k_snoc_vbatt_uv = 4200000ULL;
++EXPORT_SYMBOL(ath10k_snoc_vbatt_uv);
++module_param_named(vbatt_uv, ath10k_snoc_vbatt_uv, ullong, 0644);
++MODULE_PARM_DESC(vbatt_uv, "Fallback VBATT voltage in uV when no IIO VPH_PWR channel exists (0 = do not send)");
++
++/* When set, read the live VPH_PWR rail through IIO instead of reporting the
++ * fixed vbatt_uv figure.  Stock icnss does exactly this with qpnp_vadc_read()
++ * on VADC_VPH_PWR; on mainline the same channel is exposed by qcom-spmi-adc5
++ * as in_voltage_vph_pwr_input, so the two paths agree numerically.
++ */
++bool ath10k_snoc_vph_pwr_iio = true;
++module_param_named(vph_pwr_iio, ath10k_snoc_vph_pwr_iio, bool, 0644);
++MODULE_PARM_DESC(vph_pwr_iio, "Read VPH_PWR from the PMIC ADC via IIO instead of the fixed vbatt_uv value");
++
++u32 ath10k_snoc_vph_pwr_uv;
++EXPORT_SYMBOL(ath10k_snoc_vph_pwr_uv);
++module_param_named(vph_pwr_uv, ath10k_snoc_vph_pwr_uv, uint, 0444);
++MODULE_PARM_DESC(vph_pwr_uv, "Last VPH_PWR voltage read through IIO, in uV (read-only diagnostic)");
++
++/*
++ * Read the PMIC VPH_PWR channel the way stock icnss_get_phone_power() does.
++ * Returns 0 and fills *uv on success; any IIO failure leaves *uv untouched so
++ * the caller can fall back to the static vbatt_uv value.
++ */
++int ath10k_snoc_read_vph_pwr(struct ath10k *ar, u32 *uv)
++{
++	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
++	int val, ret;
++
++	if (!ar_snoc->vph_pwr_chan)
++		return -ENODEV;
++
++	ret = iio_read_channel_processed(ar_snoc->vph_pwr_chan, &val);
++	if (ret < 0)
++		return ret;
++	if (val <= 0)
++		return -ERANGE;
++
++	*uv = (u32)val;
++	WRITE_ONCE(ath10k_snoc_vph_pwr_uv, *uv);
++	return 0;
++}
++EXPORT_SYMBOL(ath10k_snoc_read_vph_pwr);
++
++/*
++ * Old WLAN.HL.2.x firmware runs a cold-boot calibration that asks the host
++ * for calibration data via INITIATE_CAL_DOWNLOAD_IND(0x28) and blocks until
++ * the host answers with CAL_DOWNLOAD_REQ(0x27).  Upstream never implements
++ * that reply because newer firmware carries its own calibration.  When this
++ * parameter names a file, the driver serves it in QMI_WLFW_MAX_DATA_SIZE_V01
++ * chunks and terminates the transfer with end=1.
++ */
++char *ath10k_snoc_cal_file;
++EXPORT_SYMBOL(ath10k_snoc_cal_file);
++module_param_named(cal_file, ath10k_snoc_cal_file, charp, 0644);
++MODULE_PARM_DESC(cal_file, "File served to FW on INITIATE_CAL_DOWNLOAD_IND (0x28); empty = log only");
++
++/* Stock icnss powers the WCN3990 die on *after* the WLFW QMI service arrives
++ * (icnss_qmi_wlfw_clnt_notify -> icnss_hw_power_on -> ind_register), while
++ * mainline powers it during probe.  Set this to mirror stock exactly.
++ */
++bool ath10k_snoc_power_on_late;
++EXPORT_SYMBOL(ath10k_snoc_power_on_late);
++module_param_named(power_on_late, ath10k_snoc_power_on_late, bool, 0644);
++MODULE_PARM_DESC(power_on_late, "Defer hw_power_on until the WLFW service arrives (stock order)");
++
++static int ath10k_snoc_athdiag_trigger_set(const char *val,
++					   const struct kernel_param *kp)
++{
++	int ret;
++	unsigned long v;
++
++	ret = kstrtoul(val, 0, &v);
++	if (ret)
++		return ret;
++	if (!v)
++		return 0;
++	ath10k_qmi_athdiag_trigger_now();
++	return 0;
++}
++
+ static char *const ce_name[] = {
+ 	"WLAN_CE_0",
+ 	"WLAN_CE_1",
+@@ -52,10 +248,173 @@
+ 	"vdd-3.3-ch1",
+ };
+ 
++/* Mirror of stock icnss_vreg_info[] voltages. */
++static const struct ath10k_snoc_stock_vreg {
++	const char *supply;
++	u32 uv;
++} ath10k_stock_vregs[] = {
++	{ "vdd-0.8-cx-mx", 800000 },
++	{ "vdd-1.8-xo", 1800000 },
++	{ "vdd-1.3-rfa", 1304000 },
++	{ "vdd-3.3-ch0", 3312000 },
++	{ "vdd-3.3-ch1", 3312000 },
++};
++
++
+ static const char * const ath10k_clocks[] = {
+ 	"cxo_ref_clk_pin", "qdss",
+ };
+ 
++/*
++ * Read the WCSS register window (the 0x18800000 BAR) at a chosen offset.
++ * firmwware writes its bring-up milestones there (WCSS_SR_SW_SCRATCH,
++ * plat_hw_reset START/DONE, WSI2 command interface state), so a post-probe
++ * read tells us how far the RF bring-up got without needing athdiag.
++ */
++static int ath10k_snoc_reg_dump_set(const char *val,
++				    const struct kernel_param *kp);
++static const struct kernel_param_ops ath10k_snoc_reg_dump_ops = {
++	.set = ath10k_snoc_reg_dump_set,
++	.get = param_get_int,
++};
++static int ath10k_snoc_reg_dump;
++module_param_cb(reg_dump, &ath10k_snoc_reg_dump_ops,
++		&ath10k_snoc_reg_dump, 0644);
++MODULE_PARM_DESC(reg_dump, "Read one WCSS reg (hex offset) or 16 MSA bytes (m<hex offset>)");
++
++static struct ath10k_snoc *ath10k_snoc_active;
++
++/*
++ * Read-only MSA window inspector.  The MSA reserved region is plain DRAM that
++ * the host owns and the firmware merely uses, so unlike the WCSS MMIO BAR it
++ * is always safe to read -- a bad WCSS read wedges the NoC and reboots the
++ * phone, a bad MSA read just returns whatever is there.
++ *
++ * The firmware writes its state machine, task table and error counters into
++ * its MSA slice, so dumping it is the only remaining way to see where the
++ * WLFW image stopped when it never reaches FW_READY and therefore never opens
++ * the AXI window that athdiag would need.
++ */
++static u32 ath10k_snoc_msa_off;
++module_param_named(msa_off, ath10k_snoc_msa_off, uint, 0644);
++MODULE_PARM_DESC(msa_off, "MSA byte offset to dump (hex accepted)");
++
++static u32 ath10k_snoc_msa_len = 64;
++module_param_named(msa_len, ath10k_snoc_msa_len, uint, 0644);
++MODULE_PARM_DESC(msa_len, "MSA bytes to dump (max 1024)");
++
++static int ath10k_snoc_msa_trigger_set(const char *val,
++				       const struct kernel_param *kp);
++static const struct kernel_param_ops ath10k_snoc_msa_trigger_ops = {
++	.set = ath10k_snoc_msa_trigger_set,
++	.get = param_get_int,
++};
++static int ath10k_snoc_msa_trigger;
++module_param_cb(msa_trigger, &ath10k_snoc_msa_trigger_ops,
++		&ath10k_snoc_msa_trigger, 0644);
++MODULE_PARM_DESC(msa_trigger, "Write 1 to dump MSA bytes now");
++
++static void ath10k_snoc_msa_dump(void)
++{
++	struct ath10k_snoc *ar_snoc = READ_ONCE(ath10k_snoc_active);
++	struct ath10k *ar;
++	const u8 *base;
++	u32 len = min_t(u32, ath10k_snoc_msa_len, 1024);
++	u32 off = ath10k_snoc_msa_off;
++	u32 i;
++
++	if (!ar_snoc || !ar_snoc->ar) {
++		pr_info("ath10k_snoc: msa: no active device\n");
++		return;
++	}
++
++	ar = ar_snoc->ar;
++	if (!ar->msa.vaddr) {
++		pr_info("ath10k_snoc: msa: MSA not mapped yet\n");
++		return;
++	}
++	if (off + len > ar->msa.mem_size) {
++		pr_info("ath10k_snoc: msa: 0x%x+0x%x beyond MSA size 0x%x\n",
++			off, len, ar->msa.mem_size);
++		return;
++	}
++
++	base = (const u8 *)ar->msa.vaddr + off;
++	pr_info("ath10k_snoc: MSA dump off=0x%x len=%u (paddr %pad)\n",
++		off, len, &ar->msa.paddr);
++
++	for (i = 0; i < len; i += 16) {
++		u32 n = min_t(u32, len - i, 16);
++		u32 j;
++		char hex[16 * 3 + 1];
++		char asc[17];
++		int p = 0, q = 0;
++
++		for (j = 0; j < n; j++) {
++			u8 b = base[i + j];
++
++			p += scnprintf(hex + p, sizeof(hex) - p, "%02x ", b);
++			asc[q++] = (b >= 0x20 && b < 0x7f) ? b : '.';
++		}
++		asc[q] = 0;
++		pr_info("ath10k_snoc: MSA[%06x] %-48s |%s|\n", off + i, hex, asc);
++	}
++}
++
++static int ath10k_snoc_msa_trigger_set(const char *val,
++				       const struct kernel_param *kp)
++{
++	int ret = param_set_int(val, kp);
++
++	if (ret)
++		return ret;
++	if (ath10k_snoc_msa_trigger)
++		ath10k_snoc_msa_dump();
++	return 0;
++}
++
++/*
++ * Single-register peek.  A previous version read 64 consecutive words, which
++ * wedged the whole SoC bus the moment the offset left the powered CE region:
++ * the firmware only brings the WCSS AXI window up late in plat_hw_reset, so
++ * most of the 0x18800000 BAR is an unclocked black hole at this point.
++ * Restrict to one word per invocation and only allow the region that is
++ * always clocked (CE descriptor/status block at the bottom of the BAR).
++ */
++#define ATH10K_SNOC_PEEK_MAX_OFF	0x4000
++
++static void ath10k_snoc_dump_regs(u32 off)
++{
++	struct ath10k_snoc *ar_snoc = READ_ONCE(ath10k_snoc_active);
++	struct ath10k *ar;
++	u32 v;
++
++	if (!ar_snoc || !ar_snoc->mem) {
++		pr_info("ath10k_snoc: reg_dump: no mapped WCSS window\n");
++		return;
++	}
++	if (off > ATH10K_SNOC_PEEK_MAX_OFF || (off & 3)) {
++		pr_info("ath10k_snoc: reg_dump: offset 0x%x outside safe CE window or unaligned\n",
++			off);
++		return;
++	}
++	ar = ar_snoc->ar;
++	v = ioread32(ar_snoc->mem + off);
++	ath10k_info(ar, "WCSS[0x%05x] = 0x%08x\n", off, v);
++}
++
++static int ath10k_snoc_reg_dump_set(const char *val,
++				    const struct kernel_param *kp)
++{
++	unsigned long v;
++	int ret = kstrtoul(val, 0, &v);
++
++	if (ret)
++		return ret;
++	ath10k_snoc_dump_regs((u32)v);
++	return 0;
++}
++
+ static void ath10k_snoc_htc_tx_cb(struct ath10k_ce_pipe *ce_state);
+ static void ath10k_snoc_htt_tx_cb(struct ath10k_ce_pipe *ce_state);
+ static void ath10k_snoc_htc_rx_cb(struct ath10k_ce_pipe *ce_state);
+@@ -485,7 +844,9 @@
+ 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+ 	u32 val;
+ 
++	pr_info("X8PROBE: mmio_read off=0x%x\n", offset);
+ 	val = ioread32(ar_snoc->mem + offset);
++	pr_info("X8PROBE: mmio_read off=0x%x = 0x%x\n", offset, val);
+ 
+ 	return val;
+ }
+@@ -936,14 +1297,20 @@
+ {
+ 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+ 
++	pr_info("X8PROBE: hif_start: enter\n");
+ 	bitmap_clear(ar_snoc->pending_ce_irqs, 0, CE_COUNT_MAX);
+ 
+ 	netif_threaded_enable(ar->napi_dev);
+ 	ath10k_core_napi_enable(ar);
+ 	/* IRQs are left enabled when we restart due to a firmware crash */
+-	if (!test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags))
++	if (!test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags)) {
++		pr_info("X8PROBE: hif_start: before irq_enable\n");
+ 		ath10k_snoc_irq_enable(ar);
++		pr_info("X8PROBE: hif_start: after irq_enable\n");
++	}
++	pr_info("X8PROBE: hif_start: before rx_post\n");
+ 	ath10k_snoc_rx_post(ar);
++	pr_info("X8PROBE: hif_start: after rx_post\n");
+ 
+ 	clear_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags);
+ 
+@@ -957,7 +1324,9 @@
+ 	int i, ret;
+ 
+ 	for (i = 0; i < CE_COUNT; i++) {
++		pr_info("X8PROBE: init_pipes: ce %d before\n", i);
+ 		ret = ath10k_ce_init_pipe(ar, i, &host_ce_config_wlan[i]);
++		pr_info("X8PROBE: init_pipes: ce %d after ret=%d\n", i, ret);
+ 		if (ret) {
+ 			ath10k_err(ar, "failed to initialize copy engine pipe %d: %d\n",
+ 				   i, ret);
+@@ -968,7 +1337,7 @@
+ 	return 0;
+ }
+ 
+-static int ath10k_snoc_wlan_enable(struct ath10k *ar,
++int ath10k_snoc_wlan_enable(struct ath10k *ar,
+ 				   enum ath10k_firmware_mode fw_mode)
+ {
+ 	struct ath10k_tgt_pipe_cfg tgt_cfg[CE_COUNT_MAX];
+@@ -1014,14 +1383,24 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (ath10k_snoc_mode_override >= 0) {
++		pr_emerg("X8PROBE: mode_override active, using %d instead of %d\n",
++			 ath10k_snoc_mode_override, mode);
++		mode = ath10k_snoc_mode_override;
++	}
++
+ 	return ath10k_qmi_wlan_enable(ar, &cfg, mode,
+-				       NULL);
++				       ath10k_snoc_host_version &&
++				       ath10k_snoc_host_version[0] ?
++				       ath10k_snoc_host_version : NULL);
+ }
++EXPORT_SYMBOL(ath10k_snoc_wlan_enable);
+ 
+ static int ath10k_hw_power_on(struct ath10k *ar)
+ {
+ 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+ 	int ret;
++	int i;
+ 
+ 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "soc power on\n");
+ 
+@@ -1029,15 +1408,49 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = regulator_bulk_enable(ar_snoc->num_vregs, ar_snoc->vregs);
+-	if (ret)
++	/* Mirror stock icnss_vreg_on() exactly: for each rail in order,
++	 * set_voltage then enable, before moving to the next rail.
++	 */
++	for (i = 0; i < ar_snoc->num_vregs; i++) {
++		const struct ath10k_snoc_stock_vreg *sv = NULL;
++		int j;
++
++		for (j = 0; j < ARRAY_SIZE(ath10k_stock_vregs); j++) {
++			if (!strcmp(ar_snoc->vregs[i].supply,
++				    ath10k_stock_vregs[j].supply)) {
++				sv = &ath10k_stock_vregs[j];
++				break;
++			}
++		}
++
++		if (sv) {
++			ret = regulator_set_voltage(ar_snoc->vregs[i].consumer,
++						    sv->uv, sv->uv);
++			if (ret) {
++				ath10k_err(ar, "snoc: set %s to %duV failed: %d\n",
++					   sv->supply, sv->uv, ret);
++				break;
++			}
++		}
++
++		ret = regulator_enable(ar_snoc->vregs[i].consumer);
++		ath10k_info(ar, "snoc: enable %s ret=%d\n",
++			    ar_snoc->vregs[i].supply, ret);
++		if (ret)
++			break;
++	}
++
++	if (ret) {
++		for (i--; i >= 0; i--)
++			regulator_disable(ar_snoc->vregs[i].consumer);
+ 		goto pwrseq_off;
++	}
+ 
+ 	ret = clk_bulk_prepare_enable(ar_snoc->num_clks, ar_snoc->clks);
+ 	if (ret)
+ 		goto vreg_off;
+ 
+-	return ret;
++	return 0;
+ 
+ vreg_off:
+ 	regulator_bulk_disable(ar_snoc->num_vregs, ar_snoc->vregs);
+@@ -1092,32 +1505,43 @@
+ static int ath10k_snoc_hif_power_up(struct ath10k *ar,
+ 				    enum ath10k_firmware_mode fw_mode)
+ {
++	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+ 	int ret;
+ 
+ 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "%s:WCN3990 driver state = %d\n",
+ 		   __func__, ar->state);
+ 
+-	ret = ath10k_hw_power_on(ar);
+-	if (ret) {
+-		ath10k_err(ar, "failed to power on device: %d\n", ret);
+-		return ret;
++	if (!ar_snoc->early_power_on) {
++		ret = ath10k_hw_power_on(ar);
++		if (ret) {
++			ath10k_err(ar, "failed to power on device: %d\n", ret);
++			return ret;
++		}
+ 	}
+ 
++	pr_info("X8PROBE: hif_power_up: before wlan_enable\n");
+ 	ret = ath10k_snoc_wlan_enable(ar, fw_mode);
+ 	if (ret) {
+ 		ath10k_err(ar, "failed to enable wcn3990: %d\n", ret);
+ 		goto err_hw_power_off;
+ 	}
++	pr_info("X8PROBE: hif_power_up: after wlan_enable\n");
+ 
++	pr_info("X8PROBE: hif_power_up: before ce_alloc_rri\n");
+ 	ath10k_ce_alloc_rri(ar);
++	pr_info("X8PROBE: hif_power_up: after ce_alloc_rri\n");
+ 
++	pr_info("X8PROBE: hif_power_up: before init_pipes\n");
+ 	ret = ath10k_snoc_init_pipes(ar);
+ 	if (ret) {
+ 		ath10k_err(ar, "failed to initialize CE: %d\n", ret);
+ 		goto err_free_rri;
+ 	}
++	pr_info("X8PROBE: hif_power_up: after init_pipes\n");
+ 
++	pr_info("X8PROBE: hif_power_up: before ce_enable_interrupts\n");
+ 	ath10k_ce_enable_interrupts(ar);
++	pr_info("X8PROBE: hif_power_up: DONE\n");
+ 
+ 	return 0;
+ 
+@@ -1349,6 +1773,13 @@
+ 			   ar_snoc->xo_cal_data);
+ 	}
+ 
++	if (ath10k_snoc_xo_cal_force >= 0) {
++		ar_snoc->xo_cal_data = ath10k_snoc_xo_cal_force;
++		ar_snoc->xo_cal_supported = true;
++		ath10k_info(ar, "snoc: forcing xo_cal_data=0x%x (xo_cal_supported=1)\n",
++			    ar_snoc->xo_cal_data);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -1363,7 +1794,8 @@
+ 	if (of_property_read_bool(dev->of_node, "qcom,snoc-host-cap-8bit-quirk"))
+ 		set_bit(ATH10K_SNOC_FLAG_8BIT_HOST_CAP_QUIRK, &ar_snoc->flags);
+ 
+-	if (of_property_read_bool(dev->of_node, "qcom,snoc-host-cap-skip-quirk"))
++	if (skip_host_cap ||
++	    of_property_read_bool(dev->of_node, "qcom,snoc-host-cap-skip-quirk"))
+ 		set_bit(ATH10K_SNOC_FLAG_SKIP_HOST_CAP_QUIRK, &ar_snoc->flags);
+ }
+ 
+@@ -1545,6 +1977,82 @@
+ 	return NOTIFY_OK;
+ }
+ 
++static void ath10k_pdr_cb(int state, char *service_path, void *priv)
++{
++	struct ath10k_snoc *ar_snoc = priv;
++	struct ath10k *ar = ar_snoc->ar;
++	const char *name = state == SERVREG_SERVICE_STATE_UP ? "UP" :
++			   state == SERVREG_SERVICE_STATE_DOWN ? "DOWN" : "OTHER";
++
++	ath10k_info(ar, "pdr: %s %s (0x%x)\n", service_path, name, state);
++
++	if (state == SERVREG_SERVICE_STATE_UP) {
++		WRITE_ONCE(ar_snoc->pdr_wlan_fw_seen_up, true);
++		complete_all(&ar_snoc->pdr_wlan_fw_up);
++	}
++}
++
++static int ath10k_pdr_init(struct ath10k *ar)
++{
++	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
++	struct pdr_handle *pdr;
++	struct pdr_service *pds;
++
++	init_completion(&ar_snoc->pdr_wlan_fw_up);
++
++	pdr = pdr_handle_alloc(ath10k_pdr_cb, ar_snoc);
++	if (IS_ERR(pdr)) {
++		ath10k_err(ar, "failed to init pdr handle: %ld\n", PTR_ERR(pdr));
++		return PTR_ERR(pdr);
++	}
++	ar_snoc->pdr = pdr;
++
++	pds = pdr_add_lookup(pdr, "wlan/fw", "msm/modem/wlan_pd");
++	if (IS_ERR(pds)) {
++		ath10k_err(ar, "failed to add wlan/fw pdr lookup: %ld\n",
++			   PTR_ERR(pds));
++		pdr_handle_release(pdr);
++		ar_snoc->pdr = NULL;
++		return PTR_ERR(pds);
++	}
++	ar_snoc->pdr_wlan_fw = pds;
++
++	ath10k_info(ar, "pdr: tracking wlan/fw @ msm/modem/wlan_pd\n");
++
++	return 0;
++}
++
++static void ath10k_pdr_deinit(struct ath10k *ar)
++{
++	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
++
++	if (!ar_snoc->pdr)
++		return;
++
++	pdr_handle_release(ar_snoc->pdr);
++	ar_snoc->pdr = NULL;
++	ar_snoc->pdr_wlan_fw = NULL;
++}
++
++static int ath10k_wait_for_wlan_fw_pd(struct ath10k *ar, unsigned long timeout)
++{
++	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
++	unsigned long ret;
++
++	if (READ_ONCE(ar_snoc->pdr_wlan_fw_seen_up))
++		return 0;
++
++	ret = wait_for_completion_timeout(&ar_snoc->pdr_wlan_fw_up, timeout);
++	if (!ret) {
++		ath10k_warn(ar, "pdr: timed out waiting for wlan/fw PD\n");
++		return -ETIMEDOUT;
++	}
++
++	ath10k_info(ar, "pdr: wlan/fw PD is up\n");
++
++	return 0;
++}
++
+ static int ath10k_modem_init(struct ath10k *ar)
+ {
+ 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+@@ -1843,28 +2351,76 @@
+ 	if (ret)
+ 		goto err_free_irq;
+ 
++	/*
++	 * Optional: mainline exposes the PMIC VPH_PWR rail as an IIO channel
++	 * under the generic "vph_pwr" name.  Stock icnss reads the very same
++	 * channel through qpnp_vadc_read(VADC_VPH_PWR) and reports the result
++	 * to the firmware, so prefer it over the fixed module parameter.
++	 * A missing channel is not fatal: wpss still boots and vbatt_uv is
++	 * used instead.
++	 */
++	ar_snoc->vph_pwr_chan = devm_iio_channel_get(&pdev->dev, "vph_pwr");
++	if (IS_ERR(ar_snoc->vph_pwr_chan)) {
++		ret = PTR_ERR(ar_snoc->vph_pwr_chan);
++		ar_snoc->vph_pwr_chan = NULL;
++		if (ret != -ENODEV && ret != -EPROBE_DEFER)
++			ath10k_warn(ar, "no IIO vph_pwr channel (%d), using vbatt_uv=%llu\n",
++				    ret, ath10k_snoc_vbatt_uv);
++	} else {
++		ath10k_info(ar, "using IIO vph_pwr channel for VBATT reporting\n");
++	}
++
++	pr_info("ath10k_snoc: PROBE: before setup_msa_resources\n");
+ 	ret = ath10k_setup_msa_resources(ar, msa_size);
+ 	if (ret) {
+ 		ath10k_warn(ar, "failed to setup msa resources: %d\n", ret);
+ 		goto err_free_irq;
+ 	}
+ 
++	pr_info("ath10k_snoc: PROBE: before fw_init\n");
+ 	ret = ath10k_fw_init(ar);
+ 	if (ret) {
+ 		ath10k_err(ar, "failed to initialize firmware: %d\n", ret);
+ 		goto err_free_irq;
+ 	}
+ 
++	/* The WCN3990 die must be powered and clocked before the firmware can
++	 * run its cold-boot calibration; stock icnss calls icnss_hw_power_on()
++	 * before the WLFW QMI handshake. */
++	if (!ath10k_snoc_power_on_late) {
++		ret = ath10k_hw_power_on(ar);
++		if (ret) {
++			ath10k_err(ar, "failed to power on device early: %d\n",
++				   ret);
++			goto err_fw_deinit;
++		}
++		ar_snoc->early_power_on = true;
++	} else {
++		ath10k_info(ar, "snoc: power_on_late, deferring hw_power_on\n");
++	}
++
++	pr_info("ath10k_snoc: PROBE: before pdr_init\n");
++	ret = ath10k_pdr_init(ar);
++	if (ret) {
++		ath10k_warn(ar, "failed to init pdr: %d\n", ret);
++		goto err_fw_deinit;
++	}
++
++	pr_info("ath10k_snoc: PROBE: before qmi_init\n");
+ 	ret = ath10k_qmi_init(ar, msa_size);
+ 	if (ret) {
+ 		ath10k_warn(ar, "failed to register wlfw qmi client: %d\n", ret);
+-		goto err_fw_deinit;
++		goto err_pdr_deinit;
+ 	}
+ 
++	pr_info("ath10k_snoc: PROBE: before modem_init\n");
+ 	ret = ath10k_modem_init(ar);
+ 	if (ret)
+ 		goto err_qmi_deinit;
+ 
++	WRITE_ONCE(ath10k_snoc_active, ar_snoc);
++
++	pr_info("ath10k_snoc: PROBE: done\n");
+ 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "snoc probe\n");
+ 
+ 	return 0;
+@@ -1872,6 +2428,9 @@
+ err_qmi_deinit:
+ 	ath10k_qmi_deinit(ar);
+ 
++err_pdr_deinit:
++	ath10k_pdr_deinit(ar);
++
+ err_fw_deinit:
+ 	ath10k_fw_deinit(ar);
+ 
+@@ -1900,6 +2459,7 @@
+ 	ath10k_snoc_free_irq(ar);
+ 	ath10k_snoc_release_resource(ar);
+ 	ath10k_modem_deinit(ar);
++	ath10k_pdr_deinit(ar);
+ 	ath10k_qmi_deinit(ar);
+ 	ath10k_core_destroy(ar);
+ 
+@@ -1913,6 +2473,8 @@
+ 
+ 	ath10k_dbg(ar, ATH10K_DBG_SNOC, "snoc remove\n");
+ 
++	WRITE_ONCE(ath10k_snoc_active, NULL);
++
+ 	reinit_completion(&ar->driver_recovery);
+ 
+ 	if (test_bit(ATH10K_SNOC_FLAG_RECOVERY, &ar_snoc->flags))

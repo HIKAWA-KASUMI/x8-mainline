@@ -1,0 +1,31 @@
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -361,9 +361,8 @@
+ 	if (!msm_host->cfg_hnd)
+ 		return 0;
+ 
+-	clk_bulk_disable_unprepare(msm_host->num_bus_clks, msm_host->bus_clks);
+-
+-	return 0;
++	pr_info("MSM-DBG: dsi runtime suspend (kept on, -EBUSY)\n");
++	return -EBUSY;
+ }
+ 
+ int msm_dsi_runtime_resume(struct device *dev)
+@@ -376,6 +375,7 @@
+ 	if (!msm_host->cfg_hnd)
+ 		return 0;
+ 
++	pr_info("MSM-DBG: dsi runtime resume\n");
+ 	return clk_bulk_prepare_enable(msm_host->num_bus_clks, msm_host->bus_clks);
+ }
+ 
+@@ -1711,6 +1711,8 @@
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	int ret;
+ 
++	pr_info("MSM-DBG: dsi_host_attach\n");
++
+ 	if (dsi->lanes > msm_host->num_data_lanes)
+ 		return -EINVAL;
+ 

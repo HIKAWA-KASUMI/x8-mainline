@@ -1,0 +1,22 @@
+--- a/drivers/net/wireless/ath/ath10k/qmi.h
++++ b/drivers/net/wireless/ath/ath10k/qmi.h
+@@ -106,9 +106,19 @@
+ 	bool fw_ready;
+ 	char fw_build_timestamp[MAX_TIMESTAMP_LEN + 1];
+ 	struct ath10k_qmi_cal_data cal_data[MAX_NUM_CAL_V01];
++	/* Second, independent QMI connection impersonating stock cnss-daemon
++	 * ('KNEN').  stock kernel icnss ('KNEL') never sends BDF or CAL; those
++	 * come from the user-space daemon over its own QMI connection. */
++	struct qmi_handle daemon_hdl;
++	struct sockaddr_qrtr daemon_sq;
++	bool daemon_connected;
+ 	bool msa_fixed_perm;
+ 	bool no_msa_ready_indicator;
+ 	enum ath10k_qmi_state state;
++	const struct firmware *cal_fw;
++	const u8 *cal_blob;
++	size_t cal_blob_len;
++	u32 cal_seg_id;
+ };
+ 
+ int ath10k_qmi_wlan_enable(struct ath10k *ar,

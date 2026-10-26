@@ -1,0 +1,944 @@
+--- a/drivers/net/wireless/ath/ath10k/qmi.c
++++ b/drivers/net/wireless/ath/ath10k/qmi.c
+@@ -7,6 +7,7 @@
+ #include <linux/completion.h>
+ #include <linux/device.h>
+ #include <linux/debugfs.h>
++#include <linux/firmware.h>
+ #include <linux/idr.h>
+ #include <linux/kernel.h>
+ #include <linux/of.h>
+@@ -23,6 +24,10 @@
+ #include "snoc.h"
+ 
+ #define ATH10K_QMI_CLIENT_ID		0x4b4e454c
++/* stock cnss-daemon uses a different WLFW client_id ('KNEN') and a second,
++ * independent QMI connection for BDF/CAL/MAC.  The kernel icnss client
++ * ('KNEL') never sends BDF or CAL_REPORT. */
++#define ATH10K_QMI_DAEMON_CLIENT_ID	0x4b4e454e
+ #define ATH10K_QMI_TIMEOUT		30
+ #define SMEM_IMAGE_VERSION_TABLE       469
+ #define SMEM_IMAGE_TABLE_CNSS_INDEX     13
+@@ -87,6 +92,7 @@
+ 
+ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
+ {
++	unsigned long mapped = 0;
+ 	int ret;
+ 	int i;
+ 
+@@ -94,16 +100,26 @@
+ 		return 0;
+ 
+ 	for (i = 0; i < qmi->nr_mem_region; i++) {
++		if (ath10k_snoc_msa_skip_secure && qmi->mem_region[i].secure) {
++			ath10k_info(qmi->ar,
++				    "qmi: msa_skip_secure: skipping secure region %d (addr %pa size %u)\n",
++				    i, &qmi->mem_region[i].addr,
++				    qmi->mem_region[i].size);
++			continue;
++		}
+ 		ret = ath10k_qmi_map_msa_permission(qmi, &qmi->mem_region[i]);
+ 		if (ret)
+ 			goto err_unmap;
++		set_bit(i, &mapped);
+ 	}
+ 
+ 	return 0;
+ 
+ err_unmap:
+-	for (i--; i >= 0; i--)
+-		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
++	for (i = qmi->nr_mem_region - 1; i >= 0; i--) {
++		if (test_bit(i, &mapped))
++			ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
++	}
+ 	return ret;
+ }
+ 
+@@ -130,6 +146,8 @@
+ 
+ 	req.msa_addr = ar->msa.paddr;
+ 	req.size = ar->msa.mem_size;
++	ath10k_info(ar, "qmi msa_info: sending msa_addr=0x%llx size=0x%x\n",
++		    (u64)req.msa_addr, req.size);
+ 
+ 	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
+ 			   wlfw_msa_info_resp_msg_v01_ei, &resp);
+@@ -151,7 +169,8 @@
+ 		goto out;
+ 
+ 	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
+-		ath10k_err(ar, "msa info req rejected: %d\n", resp.resp.error);
++		ath10k_err(ar, "msa info req rejected: result=%d error=%d\n",
++			   resp.resp.result, resp.resp.error);
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+@@ -311,7 +330,8 @@
+ 		req->seg_id++;
+ 	}
+ 
+-	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi bdf download request completed\n");
++	ath10k_info(ar, "qmi bdf download completed (%u bytes)\n",
++		    ar->normal_mode_fw.board_len);
+ 
+ 	kfree(req);
+ 	return 0;
+@@ -370,7 +390,7 @@
+ 		goto out;
+ 	}
+ 
+-	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi cal report request completed\n");
++	ath10k_info(ar, "qmi cal report request completed\n");
+ 	return 0;
+ 
+ out:
+@@ -397,10 +417,12 @@
+ 	req.hw_debug_valid = 1;
+ 	req.hw_debug = 0;
+ 
++	pr_emerg("X8PROBE: MODE-1 sending now (no delay) mode=%d\n", mode);
+ 	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
+ 			       QMI_WLFW_WLAN_MODE_REQ_V01,
+ 			       WLFW_WLAN_MODE_REQ_MSG_V01_MAX_MSG_LEN,
+ 			       wlfw_wlan_mode_req_msg_v01_ei, &req);
++	pr_emerg("X8PROBE: MODE-2 send returned ret=%d\n", ret);
+ 	if (ret < 0) {
+ 		qmi_txn_cancel(&txn);
+ 		ath10k_err(ar, "failed to send wlan mode %d request: %d\n", mode, ret);
+@@ -447,7 +469,15 @@
+ 	if (ret < 0)
+ 		goto out;
+ 
+-	req->host_version_valid = 0;
++	if (version && version[0]) {
++		req->host_version_valid = 1;
++		strscpy(req->host_version, version,
++			sizeof(req->host_version));
++		ath10k_info(ar, "qmi: WLAN_CFG host_version=\"%s\"\n",
++			    req->host_version);
++	} else {
++		req->host_version_valid = 0;
++	}
+ 
+ 	req->tgt_cfg_valid = 1;
+ 	if (config->num_ce_tgt_cfg > QMI_WLFW_MAX_NUM_CE_V01)
+@@ -569,6 +599,92 @@
+ 		SMEM_IMAGE_VERSION_NAME_SIZE);
+ }
+ 
++static int ath10k_qmi_dynamic_feature_mask_send_sync(struct ath10k_qmi *qmi)
++{
++	struct wlfw_dynamic_feature_mask_req_msg_v01 req = {};
++	struct wlfw_dynamic_feature_mask_resp_msg_v01 resp = {};
++	struct ath10k *ar = qmi->ar;
++	struct qmi_txn txn;
++	int ret;
++
++	req.mask_valid = 1;
++	req.mask = QMI_WLFW_FW_REJUVENATE_V01;
++
++	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
++			   wlfw_dynamic_feature_mask_resp_msg_v01_ei, &resp);
++	if (ret < 0)
++		return ret;
++
++	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
++			       QMI_WLFW_DYNAMIC_FEATURE_MASK_REQ_V01,
++			       WLFW_DYNAMIC_FEATURE_MASK_REQ_MSG_V01_MAX_MSG_LEN,
++			       wlfw_dynamic_feature_mask_req_msg_v01_ei, &req);
++	if (ret < 0) {
++		qmi_txn_cancel(&txn);
++		ath10k_err(ar, "failed to send feature mask request: %d\n", ret);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
++	if (ret < 0) {
++		ath10k_err(ar, "feature mask request timed out: %d\n", ret);
++		return ret;
++	}
++
++	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++		ath10k_err(ar, "feature mask rejected: result=%d error=%d\n",
++			   resp.resp.result, resp.resp.error);
++		return -EINVAL;
++	}
++
++	ath10k_info(ar, "qmi feature mask: prev=0x%llx(curr_valid=%d) curr=0x%llx(curr_valid=%d)\n",
++		    resp.prev_mask_valid ? resp.prev_mask : 0, resp.prev_mask_valid,
++		    resp.curr_mask_valid ? resp.curr_mask : 0, resp.curr_mask_valid);
++	return 0;
++}
++
++static int ath10k_qmi_vbatt_send_sync_msg(struct ath10k_qmi *qmi,
++					  unsigned long long voltage_uv)
++{
++	struct wlfw_vbatt_req_msg_v01 req = {};
++	struct wlfw_vbatt_resp_msg_v01 resp = {};
++	struct ath10k *ar = qmi->ar;
++	struct qmi_txn txn;
++	int ret;
++
++	req.voltage_uv = voltage_uv;
++
++	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
++			   wlfw_vbatt_resp_msg_v01_ei, &resp);
++	if (ret < 0)
++		return ret;
++
++	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
++			       QMI_WLFW_VBATT_REQ_V01,
++			       WLFW_VBATT_REQ_MSG_V01_MAX_MSG_LEN,
++			       wlfw_vbatt_req_msg_v01_ei, &req);
++	if (ret < 0) {
++		qmi_txn_cancel(&txn);
++		ath10k_err(ar, "failed to send vbatt request: %d\n", ret);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
++	if (ret < 0) {
++		ath10k_err(ar, "vbatt request timed out: %d\n", ret);
++		return ret;
++	}
++
++	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++		ath10k_err(ar, "vbatt request rejected: result=%d error=%d\n",
++			   resp.resp.result, resp.resp.error);
++		return -EINVAL;
++	}
++
++	ath10k_info(ar, "qmi vbatt: reported %llu uV\n", voltage_uv);
++	return 0;
++}
++
+ static int ath10k_qmi_cap_send_sync_msg(struct ath10k_qmi *qmi)
+ {
+ 	struct wlfw_cap_resp_msg_v01 *resp;
+@@ -613,6 +729,12 @@
+ 		qmi->chip_info.chip_id = 0xFF;
+ 	}
+ 
++	ath10k_info(ar,
++		    "qmi cap: chip_info_valid=%u board_info_valid=%u soc_info_valid=%u num_macs_valid=%u num_macs=%u\n",
++		    resp->chip_info_valid, resp->board_info_valid,
++		    resp->soc_info_valid, resp->num_macs_valid,
++		    resp->num_macs_valid ? resp->num_macs : 0);
++
+ 	if (resp->board_info_valid)
+ 		qmi->board_info.board_id = resp->board_info.board_id;
+ 	else
+@@ -690,7 +812,8 @@
+ 	/* older FW didn't support this request, which is not fatal */
+ 	if (resp.resp.result != QMI_RESULT_SUCCESS_V01 &&
+ 	    resp.resp.error != QMI_ERR_NOT_SUPPORTED_V01) {
+-		ath10k_err(ar, "host capability request rejected: %d\n", resp.resp.error);
++		ath10k_err(ar, "host capability request rejected: result=%d error=%d\n",
++			   resp.resp.result, resp.resp.error);
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+@@ -758,11 +881,54 @@
+ 	int ret;
+ 
+ 	req.client_id_valid = 1;
+-	req.client_id = ATH10K_QMI_CLIENT_ID;
++	req.client_id = ath10k_snoc_daemon_id ?
++		ATH10K_QMI_DAEMON_CLIENT_ID : ATH10K_QMI_CLIENT_ID;
++	ath10k_info(ar, "qmi: using client_id 0x%x (%s)\n", req.client_id,
++		    ath10k_snoc_daemon_id ? "KNEN/daemon" : "KNEL/icnss");
+ 	req.fw_ready_enable_valid = 1;
+ 	req.fw_ready_enable = 1;
+ 	req.msa_ready_enable_valid = 1;
+ 	req.msa_ready_enable = 1;
++	req.pin_connect_result_enable_valid = 1;
++	req.pin_connect_result_enable = 1;
++	/* stock icnss sends rejuvenate_enable=1 (ICNSS_QUIRKS_DEFAULT has
++	 * FW_REJUVENATE_ENABLE); FW's platform_rejuvenate.c is what emits
++	 * "Sending FW READY ind".
++	 */
++	req.rejuvenate_enable_valid = 1;
++	req.rejuvenate_enable = 1;
++	/* FW's platform_bdf_and_cal.c cold-boot-cal flow is:
++	 *   Cal download REQ received -> Cal download complete
++	 *   -> Cold Cal done signal received -> Sending FW READY ind
++	 * Stock icnss does NOT enable these indications, so gate them behind a
++	 * module parameter (default off = exact stock behaviour).
++	 */
++	if (ath10k_snoc_cal_ind_enable) {
++		req.initiate_cal_download_enable_valid = 1;
++		req.initiate_cal_download_enable = 1;
++		req.initiate_cal_update_enable_valid = 1;
++		req.initiate_cal_update_enable = 1;
++	}
++
++	/* FW_INIT_DONE (0x38) is emitted by platform_init.c when the WLAN
++	 * tasks and Adrastea HW init have completed.  Enabling it makes the
++	 * FW reveal whether it ever gets past platform_init; without it the
++	 * only visible signs of life are MSA_READY and FW_READY.
++	 */
++	if (ath10k_snoc_fw_init_done_ind) {
++		req.fw_init_done_enable_valid = 1;
++		req.fw_init_done_enable = 1;
++	}
++
++	/* REQUEST_MEM (0x35) / MEM_READY (0x37) tell us whether the FW asks
++	 * the host for extra memory segments, which is part of cold boot.
++	 */
++	if (ath10k_snoc_req_mem_ind) {
++		req.request_mem_enable_valid = 1;
++		req.request_mem_enable = 1;
++		req.mem_ready_enable_valid = 1;
++		req.mem_ready_enable = 1;
++	}
+ 
+ 	if (ar_snoc->xo_cal_supported) {
+ 		req.xo_cal_enable_valid = 1;
+@@ -798,6 +964,8 @@
+ 		if (resp.fw_status & QMI_WLFW_FW_READY_V01)
+ 			qmi->fw_ready = true;
+ 	}
++	ath10k_info(ar, "qmi ind_register: fw_status_valid=%d fw_status=0x%llx fw_ready=%d\n",
++		    resp.fw_status_valid, resp.fw_status, qmi->fw_ready);
+ 	ath10k_dbg(ar, ATH10K_DBG_QMI, "qmi indication register request completed\n");
+ 	return 0;
+ 
+@@ -811,10 +979,38 @@
+ 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+ 	int ret;
+ 
++	/* Mirror stock icnss_qmi_wlfw_clnt_notify(): power the die on after the
++	 * WLFW service is connected, immediately before ind_register.
++	 */
++	if (ath10k_snoc_power_on_late && !ar_snoc->early_power_on) {
++		ret = ath10k_hw_power_on(ar);
++		if (ret) {
++			ath10k_err(ar, "snoc: late hw_power_on failed: %d\n", ret);
++			return;
++		}
++		ar_snoc->early_power_on = true;
++		ath10k_info(ar, "snoc: powered on after WLFW arrive (stock order)\n");
++	}
++
+ 	ret = ath10k_qmi_ind_register_send_sync_msg(qmi);
+ 	if (ret)
+ 		return;
+ 
++	/* Ask the FW to start emitting its own log lines.  Without this the
++	 * FW is completely silent and we can only guess where it stopped.
++	 */
++	if (ath10k_snoc_ini_fwlog) {
++		u8 mode = ath10k_snoc_ini_fwlog_ce ?
++			ATH10K_ENABLE_FW_LOG_CE : ATH10K_ENABLE_FW_LOG_DIAG;
++		int lret = ath10k_qmi_set_fw_log_mode(ar, mode);
++
++		if (lret)
++			ath10k_warn(ar, "qmi: INI fwlog request failed: %d\n", lret);
++		else
++			ath10k_info(ar, "qmi: INI fwlog enabled (%s mode)\n",
++				    ath10k_snoc_ini_fwlog_ce ? "CE" : "diag");
++	}
++
+ 	if (qmi->fw_ready) {
+ 		ath10k_snoc_fw_indication(ar, ATH10K_QMI_EVENT_FW_READY_IND);
+ 		return;
+@@ -825,9 +1021,12 @@
+ 	 * do not support this feature.
+ 	 */
+ 	if (!test_bit(ATH10K_SNOC_FLAG_SKIP_HOST_CAP_QUIRK, &ar_snoc->flags)) {
++		ath10k_info(ar, "qmi: sending host_cap (0x34)\n");
+ 		ret = ath10k_qmi_host_cap_send_sync(qmi);
+ 		if (ret)
+ 			return;
++	} else {
++		ath10k_info(ar, "qmi: skipping host_cap (skip quirk)\n");
+ 	}
+ 
+ 	ret = ath10k_qmi_msa_mem_info_send_sync_msg(qmi);
+@@ -853,6 +1052,49 @@
+ 	if (ret)
+ 		goto err_setup_msa;
+ 
++	if (!ath10k_snoc_skip_feature_mask) {
++		ret = ath10k_qmi_dynamic_feature_mask_send_sync(qmi);
++		if (ret)
++			goto err_setup_msa;
++	} else {
++		ath10k_warn(ar, "qmi: skipping dynamic feature mask (skip_feature_mask)\n");
++	}
++
++	/* Stock icnss sends VBATT right after the feature mask
++	 * (icnss_init_vph_monitor()).  FW logs "Vbatt Level: %d" and uses it
++	 * during cold-boot calibration, which gates the FW_READY indication.
++	 *
++	 * Stock reads the live PMIC VPH_PWR rail first and only then reports
++	 * it; a hardcoded value is a guess that can be off by more than 100 mV
++	 * from the real rail.  Prefer the measured value and fall back to the
++	 * module parameter when IIO is unavailable.
++	 */
++	{
++		u32 vph_uv = 0;
++		u64 vbatt = ath10k_snoc_vbatt_uv;
++
++		if (ath10k_snoc_vph_pwr_iio &&
++		    !ath10k_snoc_read_vph_pwr(ar, &vph_uv)) {
++			vbatt = vph_uv;
++			ath10k_info(ar, "qmi: VPH_PWR from IIO = %u uV\n", vph_uv);
++		}
++
++		if (vbatt) {
++			ret = ath10k_qmi_vbatt_send_sync_msg(qmi, vbatt);
++			if (ret)
++				goto err_setup_msa;
++		}
++	}
++
++	if (ath10k_snoc_mode_probe) {
++		ath10k_info(ar, "qmi: MODE PROBE: sending full WLAN_CFG + WLAN_MODE(MISSION) before FW_READY\n");
++		ret = ath10k_snoc_wlan_enable(ar, ATH10K_FIRMWARE_MODE_NORMAL);
++		if (ret)
++			ath10k_warn(ar, "qmi: MODE PROBE failed: %d\n", ret);
++		else
++			ath10k_info(ar, "qmi: MODE PROBE accepted by FW (cfg+mode)\n");
++	}
++
+ 	return;
+ 
+ err_setup_msa:
+@@ -915,19 +1157,197 @@
+ 	ath10k_dbg(ar, ATH10K_DBG_QMI, "wifi fw qmi service disconnected\n");
+ }
+ 
++static int ath10k_qmi_athdiag_read(struct ath10k_qmi *qmi, u32 addr,
++				  u32 len, u8 *out)
++{
++	struct wlfw_athdiag_read_req_msg_v01 req = {};
++	struct wlfw_athdiag_read_resp_msg_v01 *resp;
++	struct ath10k *ar = qmi->ar;
++	struct qmi_txn txn;
++	int ret;
++
++	resp = kzalloc_obj(*resp);
++	if (!resp)
++		return -ENOMEM;
++
++	req.offset = addr;
++	req.mem_type = ath10k_snoc_athdiag_memtype ? QMI_WLFW_MEM_TYPE_DDR_V01 : QMI_WLFW_MEM_TYPE_MSA_V01;
++	req.data_len = len;
++
++	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
++			   wlfw_athdiag_read_resp_msg_v01_ei, resp);
++	if (ret < 0)
++		goto out;
++
++	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
++			       QMI_WLFW_ATHDIAG_READ_REQ_V01,
++			       WLFW_ATHDIAG_READ_REQ_MSG_V01_MAX_MSG_LEN,
++			       wlfw_athdiag_read_req_msg_v01_ei, &req);
++	if (ret < 0) {
++		qmi_txn_cancel(&txn);
++		ath10k_err(ar, "athdiag read send failed: %d\n", ret);
++		goto out;
++	}
++
++	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
++	if (ret < 0) {
++		ath10k_err(ar, "athdiag read timed out: %d\n", ret);
++		goto out;
++	}
++
++	if (resp->resp.result != QMI_RESULT_SUCCESS_V01) {
++		ath10k_err(ar, "athdiag read rejected: result=%d error=%d\n",
++			   resp->resp.result, resp->resp.error);
++		ret = -EINVAL;
++		goto out;
++	}
++
++	if (!resp->data_valid || resp->data_len < len) {
++		ath10k_err(ar, "athdiag read: data_valid=%u data_len=%u\n",
++			   resp->data_valid, resp->data_len);
++		ret = -EINVAL;
++		goto out;
++	}
++
++	memcpy(out, resp->data, len);
++	ret = 0;
++out:
++	kfree(resp);
++	return ret;
++}
++
++static void ath10k_qmi_athdiag_dump(struct ath10k_qmi *qmi)
++{
++	struct ath10k *ar = qmi->ar;
++	u32 len = min_t(u32, ath10k_snoc_athdiag_len,
++			QMI_WLFW_MAX_ATHDIAG_DATA_SIZE_V01);
++	u8 *buf;
++	int i, ret;
++
++	if (!ath10k_snoc_athdiag_addr || !len)
++		return;
++
++	buf = kzalloc(len, GFP_KERNEL);
++	if (!buf)
++		return;
++
++	ret = ath10k_qmi_athdiag_read(qmi, ath10k_snoc_athdiag_addr, len, buf);
++	if (ret) {
++		ath10k_err(ar, "athdiag dump failed: %d\n", ret);
++		goto out;
++	}
++
++	ath10k_info(ar, "athdiag 0x%08x (%u bytes):\n",
++		    ath10k_snoc_athdiag_addr, len);
++	for (i = 0; i < len; i += 16) {
++		ath10k_info(ar, "%08x: %*phN\n",
++			    ath10k_snoc_athdiag_addr + i, 16, buf + i);
++	}
++out:
++	kfree(buf);
++}
++
++static struct ath10k_qmi *ath10k_qmi_active;
++
++void ath10k_qmi_athdiag_trigger_now(void)
++{
++	struct ath10k_qmi *qmi = READ_ONCE(ath10k_qmi_active);
++
++	if (!qmi)
++		pr_info("ath10k_snoc: athdiag_trigger: no active qmi\n");
++	else
++		ath10k_qmi_athdiag_dump(qmi);
++}
++EXPORT_SYMBOL(ath10k_qmi_athdiag_trigger_now);
++
++static int ath10k_qmi_send_mac_addr(struct ath10k_qmi *qmi)
++{
++	struct wlfw_mac_addr_resp_msg_v01 resp = {};
++	struct wlfw_mac_addr_req_msg_v01 req = {};
++	struct ath10k *ar = qmi->ar;
++	struct qmi_txn txn;
++	int ret;
++
++	if (!ath10k_snoc_mac_addr || !*ath10k_snoc_mac_addr)
++		return 0;
++
++	ret = sscanf(ath10k_snoc_mac_addr, "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx",
++		     &req.mac_addr[0], &req.mac_addr[1], &req.mac_addr[2],
++		     &req.mac_addr[3], &req.mac_addr[4], &req.mac_addr[5]);
++	if (ret != 6) {
++		ath10k_err(ar, "qmi: invalid mac_addr string '%s'\n",
++			   ath10k_snoc_mac_addr);
++		return -EINVAL;
++	}
++	req.mac_addr_valid = 1;
++
++	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
++			   wlfw_mac_addr_resp_msg_v01_ei, &resp);
++	if (ret < 0)
++		return ret;
++
++	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
++			       QMI_WLFW_MAC_ADDR_REQ_V01,
++			       WLFW_MAC_ADDR_REQ_MSG_V01_MAX_MSG_LEN,
++			       wlfw_mac_addr_req_msg_v01_ei, &req);
++	if (ret < 0) {
++		qmi_txn_cancel(&txn);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
++	if (ret < 0)
++		return ret;
++
++	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++		ath10k_err(ar, "qmi: mac_addr rejected: result=%d error=%d\n",
++			   resp.resp.result, resp.resp.error);
++		return -EINVAL;
++	}
++
++	ath10k_info(ar, "qmi: mac_addr sent %*phN\n", 6, req.mac_addr);
++	return 0;
++}
++
+ static void ath10k_qmi_event_msa_ready(struct ath10k_qmi *qmi)
+ {
+ 	int ret;
+ 
++	if (ath10k_snoc_skip_bdf) {
++		ath10k_info(qmi->ar, "qmi: skipping BDF download (skip_bdf=1)\n");
++		goto skip_bdf;
++	}
++
+ 	ret = ath10k_qmi_fetch_board_file(qmi);
+-	if (ret)
++	if (ret) {
++		ath10k_err(qmi->ar, "qmi: fetch_board_file failed: %d\n", ret);
+ 		goto out;
++	}
++
++	ath10k_info(qmi->ar, "qmi: board %zu bytes, starting BDF download\n",
++		    qmi->ar->normal_mode_fw.board_len);
+ 
+ 	ret = ath10k_qmi_bdf_dnld_send_sync(qmi);
+-	if (ret)
++	if (ret) {
++		ath10k_err(qmi->ar, "qmi: BDF download failed: %d\n", ret);
+ 		goto out;
++	}
++
++skip_bdf:
++
++	if (ath10k_snoc_skip_cal_report) {
++		ath10k_info(qmi->ar, "qmi: skipping cal_report (skip_cal_report=1)\n");
++		goto out;
++	}
++
++	ath10k_qmi_send_mac_addr(qmi);
+ 
++	ath10k_info(qmi->ar, "qmi: sending cal_report\n");
+ 	ret = ath10k_qmi_send_cal_report_req(qmi);
++	if (ret)
++		ath10k_err(qmi->ar, "qmi: cal_report failed: %d\n", ret);
++
++	ath10k_qmi_athdiag_dump(qmi);
+ 
+ out:
+ 	return;
+@@ -949,6 +1369,7 @@
+ {
+ 	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
+ 
++	ath10k_info(qmi->ar, "qmi EVENT: FW_READY_IND received from FW\n");
+ 	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_FW_READY_IND, NULL);
+ }
+ 
+@@ -958,9 +1379,225 @@
+ {
+ 	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
+ 
++	ath10k_info(qmi->ar, "qmi EVENT: MSA_READY_IND received from FW\n");
++
+ 	ath10k_qmi_driver_event_post(qmi, ATH10K_QMI_EVENT_MSA_READY_IND, NULL);
+ }
+ 
++static void ath10k_qmi_fw_init_done_ind(struct qmi_handle *qmi_hdl,
++					struct sockaddr_qrtr *sq,
++					struct qmi_txn *txn, const void *data)
++{
++	pr_info("ath10k_qmi: FW_INIT_DONE ind received\n");
++}
++
++static void ath10k_qmi_request_mem_ind(struct qmi_handle *qmi_hdl,
++				       struct sockaddr_qrtr *sq,
++				       struct qmi_txn *txn, const void *data)
++{
++	const struct wlfw_request_mem_ind_msg_v01 *resp = data;
++	int i;
++
++	pr_info("ath10k_qmi: REQUEST_MEM ind, seg_len=%u\n",
++		resp->mem_seg_len);
++	for (i = 0; i < resp->mem_seg_len && i < QMI_WLFW_MAX_NUM_MEM_SEG_V01; i++)
++		pr_info("ath10k_qmi:   seg[%d] type=%u size=%u cfg_len=%u\n",
++			i, resp->mem_seg[i].type, resp->mem_seg[i].size,
++			resp->mem_seg[i].mem_cfg_len);
++}
++
++static void ath10k_qmi_mem_ready_ind(struct qmi_handle *qmi_hdl,
++				     struct sockaddr_qrtr *sq,
++				     struct qmi_txn *txn, const void *data)
++{
++	pr_info("ath10k_qmi: MEM_READY ind received\n");
++}
++
++static void ath10k_qmi_pin_connect_ind(struct qmi_handle *qmi_hdl,
++				       struct sockaddr_qrtr *sq,
++				       struct qmi_txn *txn, const void *data)
++{
++	const struct wlfw_pin_connect_result_ind_msg_v01 *resp = data;
++
++	pr_info("ath10k_qmi: PIN_CONNECT ind (pwr=0x%x phy_io=0x%x rf_io=0x%x)\n",
++		resp->pwr_pin_result_valid ? resp->pwr_pin_result : 0xff,
++		resp->phy_io_pin_result_valid ? resp->phy_io_pin_result : 0xff,
++		resp->rf_pin_result_valid ? resp->rf_pin_result : 0xff);
++}
++
++static int ath10k_qmi_cal_download_send_sync(struct ath10k_qmi *qmi, u32 cal_id)
++{
++	struct wlfw_cal_download_req_msg_v01 *req;
++	struct wlfw_cal_download_resp_msg_v01 resp = {};
++	struct ath10k *ar = qmi->ar;
++	struct qmi_txn txn;
++	size_t remaining, chunk;
++	int ret;
++
++	if (!qmi->cal_blob || !qmi->cal_blob_len)
++		return -EINVAL;
++
++	req = kzalloc(sizeof(*req), GFP_KERNEL);
++	if (!req)
++		return -ENOMEM;
++
++	remaining = qmi->cal_blob_len;
++
++	while (remaining) {
++		chunk = min_t(size_t, remaining, QMI_WLFW_MAX_DATA_SIZE_V01);
++
++		memset(req, 0, sizeof(*req));
++		req->valid = 1;
++		req->file_id_valid = 1;
++		req->file_id = cal_id;
++		req->total_size_valid = 1;
++		req->total_size = qmi->cal_blob_len;
++		req->seg_id_valid = 1;
++		req->seg_id = qmi->cal_seg_id;
++		req->data_valid = 1;
++		req->data_len = chunk;
++		memcpy(req->data, qmi->cal_blob + (qmi->cal_blob_len - remaining),
++		       chunk);
++		req->end_valid = 1;
++		req->end = (chunk == remaining);
++
++		ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
++				   wlfw_cal_download_resp_msg_v01_ei, &resp);
++		if (ret < 0)
++			goto out_free;
++
++		ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
++				       QMI_WLFW_CAL_DOWNLOAD_REQ_V01,
++				       WLFW_CAL_DOWNLOAD_REQ_MSG_V01_MAX_MSG_LEN,
++				       wlfw_cal_download_req_msg_v01_ei, req);
++		if (ret < 0) {
++			qmi_txn_cancel(&txn);
++			goto out_free;
++		}
++
++		ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
++		if (ret < 0) {
++			ath10k_err(ar, "qmi: cal download seg %u timed out: %d\n",
++				   qmi->cal_seg_id, ret);
++			goto out_free;
++		}
++
++		if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++			ath10k_err(ar,
++				   "qmi: cal download seg %u rejected: result=%d error=%d\n",
++				   qmi->cal_seg_id, resp.resp.result,
++				   resp.resp.error);
++			ret = -EINVAL;
++			goto out_free;
++		}
++
++		ath10k_info(ar,
++			    "qmi: cal download seg %u sent %zu/%zu bytes (end=%d)\n",
++			    qmi->cal_seg_id, chunk, qmi->cal_blob_len,
++			    req->end);
++
++		remaining -= chunk;
++		qmi->cal_seg_id++;
++	}
++
++	ret = 0;
++out_free:
++	kfree(req);
++	return ret;
++}
++
++static void ath10k_qmi_cal_download_ind(struct qmi_handle *qmi_hdl,
++					struct sockaddr_qrtr *sq,
++					struct qmi_txn *txn, const void *data)
++{
++	const struct wlfw_initiate_cal_download_ind_msg_v01 *resp = data;
++	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi,
++					      qmi_hdl);
++	int ret;
++
++	ath10k_info(qmi->ar,
++		    "qmi: INITIATE_CAL_DOWNLOAD ind (cal_id=%d) blob=%zu\n",
++		    resp->cal_id, qmi->cal_blob_len);
++
++	if (!qmi->cal_blob || !qmi->cal_blob_len)
++		return;
++
++	qmi->cal_seg_id = 0;
++	ret = ath10k_qmi_cal_download_send_sync(qmi, resp->cal_id);
++	if (ret)
++		ath10k_err(qmi->ar, "qmi: cal download failed: %d\n", ret);
++	else
++		ath10k_info(qmi->ar, "qmi: cal download complete\n");
++}
++
++static void ath10k_qmi_cal_update_ind(struct qmi_handle *qmi_hdl,
++				      struct sockaddr_qrtr *sq,
++				      struct qmi_txn *txn, const void *data)
++{
++	const struct wlfw_initiate_cal_update_ind_msg_v01 *resp = data;
++
++	pr_info("ath10k_qmi: INITIATE_CAL_UPDATE ind (cal_id=%d total=%u)\n",
++		resp->cal_id, resp->total_size);
++}
++
++static int ath10k_qmi_rejuvenate_ack_send_sync(struct ath10k_qmi *qmi)
++{
++	struct wlfw_rejuvenate_ack_req_msg_v01 req = {};
++	struct wlfw_rejuvenate_ack_resp_msg_v01 resp = {};
++	struct ath10k *ar = qmi->ar;
++	struct qmi_txn txn;
++	int ret;
++
++	ath10k_info(ar, "qmi: sending rejuvenate ack\n");
++
++	ret = qmi_txn_init(&qmi->qmi_hdl, &txn,
++			   wlfw_rejuvenate_ack_resp_msg_v01_ei, &resp);
++	if (ret < 0)
++		return ret;
++
++	ret = qmi_send_request(&qmi->qmi_hdl, NULL, &txn,
++			       QMI_WLFW_REJUVENATE_ACK_REQ_V01,
++			       WLFW_REJUVENATE_ACK_REQ_MSG_V01_MAX_MSG_LEN,
++			       wlfw_rejuvenate_ack_req_msg_v01_ei, &req);
++	if (ret < 0) {
++		qmi_txn_cancel(&txn);
++		ath10k_err(ar, "qmi: rejuvenate ack send failed: %d\n", ret);
++		return ret;
++	}
++
++	ret = qmi_txn_wait(&txn, ATH10K_QMI_TIMEOUT * HZ);
++	if (ret < 0) {
++		ath10k_err(ar, "qmi: rejuvenate ack timed out: %d\n", ret);
++		return ret;
++	}
++
++	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++		ath10k_err(ar, "qmi: rejuvenate ack rejected: result=%d error=%d\n",
++			   resp.resp.result, resp.resp.error);
++		return -EINVAL;
++	}
++
++	ath10k_info(ar, "qmi: rejuvenate ack accepted\n");
++	return 0;
++}
++
++static void ath10k_qmi_rejuvenate_ind(struct qmi_handle *qmi_hdl,
++				      struct sockaddr_qrtr *sq,
++				      struct qmi_txn *txn, const void *data)
++{
++	const struct wlfw_rejuvenate_ind_msg_v01 *ind = data;
++	struct ath10k_qmi *qmi = container_of(qmi_hdl, struct ath10k_qmi, qmi_hdl);
++
++	ath10k_err(qmi->ar,
++		   "qmi EVENT: REJUVENATE_IND cause=0x%x sub_sys=0x%x line=%u func=%s\n",
++		   ind->cause_for_rejuvenation_valid ? ind->cause_for_rejuvenation : 0,
++		   ind->requesting_sub_system_valid ? ind->requesting_sub_system : 0,
++		   ind->line_number_valid ? ind->line_number : 0,
++		   ind->function_name_valid ? ind->function_name : "(none)");
++
++	ath10k_qmi_rejuvenate_ack_send_sync(qmi);
++}
++
+ static const struct qmi_msg_handler qmi_msg_handler[] = {
+ 	{
+ 		.type = QMI_INDICATION,
+@@ -976,6 +1613,55 @@
+ 		.decoded_size = sizeof(struct wlfw_msa_ready_ind_msg_v01),
+ 		.fn = ath10k_qmi_msa_ready_ind,
+ 	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_FW_INIT_DONE_IND_V01,
++		.ei = wlfw_fw_init_done_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_fw_init_done_ind_msg_v01),
++		.fn = ath10k_qmi_fw_init_done_ind,
++	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_PIN_CONNECT_RESULT_IND_V01,
++		.ei = wlfw_pin_connect_result_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_pin_connect_result_ind_msg_v01),
++		.fn = ath10k_qmi_pin_connect_ind,
++	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_INITIATE_CAL_DOWNLOAD_IND_V01,
++		.ei = wlfw_initiate_cal_download_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_initiate_cal_download_ind_msg_v01),
++		.fn = ath10k_qmi_cal_download_ind,
++	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_INITIATE_CAL_UPDATE_IND_V01,
++		.ei = wlfw_initiate_cal_update_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_initiate_cal_update_ind_msg_v01),
++		.fn = ath10k_qmi_cal_update_ind,
++	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_REJUVENATE_IND_V01,
++		.ei = wlfw_rejuvenate_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_rejuvenate_ind_msg_v01),
++		.fn = ath10k_qmi_rejuvenate_ind,
++	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_REQUEST_MEM_IND_V01,
++		.ei = wlfw_request_mem_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_request_mem_ind_msg_v01),
++		.fn = ath10k_qmi_request_mem_ind,
++	},
++	{
++		.type = QMI_INDICATION,
++		.msg_id = QMI_WLFW_MEM_READY_IND_V01,
++		.ei = wlfw_mem_ready_ind_msg_v01_ei,
++		.decoded_size = sizeof(struct wlfw_mem_ready_ind_msg_v01),
++		.fn = ath10k_qmi_mem_ready_ind,
++	},
+ 	{}
+ };
+ 
+@@ -1088,8 +1774,10 @@
+ 
+ 	qmi->ar = ar;
+ 	ar_snoc->qmi = qmi;
++	WRITE_ONCE(ath10k_qmi_active, qmi);
+ 
+-	if (of_property_read_bool(dev->of_node, "qcom,msa-fixed-perm"))
++	if (ath10k_snoc_msa_fixed_perm ||
++	    of_property_read_bool(dev->of_node, "qcom,msa-fixed-perm"))
+ 		qmi->msa_fixed_perm = true;
+ 
+ 	if (of_property_read_bool(dev->of_node, "qcom,no-msa-ready-indicator"))
+@@ -1117,6 +1805,19 @@
+ 	if (ret)
+ 		goto err_qmi_lookup;
+ 
++	if (ath10k_snoc_cal_file && *ath10k_snoc_cal_file) {
++		ret = request_firmware(&qmi->cal_fw, ath10k_snoc_cal_file, dev);
++		if (ret) {
++			ath10k_warn(ar, "failed to load cal file %s: %d\n",
++				    ath10k_snoc_cal_file, ret);
++		} else {
++			qmi->cal_blob = qmi->cal_fw->data;
++			qmi->cal_blob_len = qmi->cal_fw->size;
++			ath10k_info(ar, "qmi: cal file %s loaded (%zu bytes)\n",
++				    ath10k_snoc_cal_file, qmi->cal_blob_len);
++		}
++	}
++
+ 	qmi->state = ATH10K_QMI_STATE_INIT_DONE;
+ 	return 0;
+ 
+@@ -1137,9 +1838,12 @@
+ 	struct ath10k_qmi *qmi = ar_snoc->qmi;
+ 
+ 	qmi->state = ATH10K_QMI_STATE_DEINIT;
++	WRITE_ONCE(ath10k_qmi_active, NULL);
+ 	qmi_handle_release(&qmi->qmi_hdl);
+ 	cancel_work_sync(&qmi->event_work);
+ 	destroy_workqueue(qmi->event_wq);
++	if (qmi->cal_fw)
++		release_firmware(qmi->cal_fw);
+ 	kfree(qmi);
+ 	ar_snoc->qmi = NULL;
+ 

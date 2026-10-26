@@ -1,0 +1,38 @@
+#!/sbin/openrc-run
+description="Qualcomm rmtfs (modem shared memory)"
+command="/usr/sbin/rmtfs"
+command_args="-o /var/lib/rmtfs"
+command_background=true
+pidfile="/run/rmtfs.pid"
+respawn_delay=3
+respawn_max=0
+
+depend() {
+	after udev modules
+	before x8wifi
+}
+
+start_pre() {
+	mountpoint -q /firmware || {
+		mkdir -p /firmware
+		mount -o ro /dev/mmcblk1p21 /firmware 2>/dev/null ||
+		mount -o ro /dev/mmcblk0p21 /firmware 2>/dev/null
+	}
+
+	i=0
+	while [ $i -lt 30 ]; do
+		grep -q QIPCRTR /proc/net/protocols 2>/dev/null && break
+		sleep 1; i=$((i+1))
+	done
+
+	# BusyBox pgrep -x is unreliable; match on the command line.
+	killed=0
+	for p in $(pgrep -f 'rmtfs -o'); do
+		[ "$p" = "$$" ] && continue
+		case "$(cat /proc/$p/cmdline 2>/dev/null | tr '\0' ' ')" in
+			*/rmtfs\ -o*) kill -9 "$p" 2>/dev/null; killed=1 ;;
+		esac
+	done
+	[ "$killed" = 1 ] && sleep 2
+	rm -f /run/rmtfs.pid
+}

@@ -1,0 +1,53 @@
+--- a/drivers/tty/serial/ramcon.c
++++ b/drivers/tty/serial/ramcon.c
+@@ -192,3 +192,50 @@
+ 	return 0;
+ }
+ subsys_initcall(ramcon_console_init);
++
++/*
++ * /proc/x8mark -- initrd stage beacon.
++ *
++ * The X8 mainline kernel now reaches user space, but the postmarketOS
++ * initramfs writes its progress markers to /dev/console, which is a tty and
++ * therefore never reaches this persistent ring. Writing any short text to
++ * /proc/x8mark re-emits it through printk, so every stage the initramfs
++ * announces lands in the same crash-proof buffer as the kernel log.
++ *
++ * Deliberately tiny: one opening, no seeking, and the write path only ever
++ * calls printk(), which is safe from any context the init shell runs in.
++ */
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
++
++#define X8MARK_MAX 96
++
++static ssize_t x8mark_write(struct file *file, const char __user *ubuf,
++			    size_t count, loff_t *ppos)
++{
++	char buf[X8MARK_MAX];
++	size_t n = min_t(size_t, count, sizeof(buf) - 1);
++
++	if (!n)
++		return count;
++	if (copy_from_user(buf, ubuf, n))
++		return -EFAULT;
++	buf[n] = '\0';
++	/* strip the newline the shell helper appends */
++	while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
++		buf[--n] = '\0';
++	if (n)
++		pr_info("X8MARK %s\n", buf);
++	return count;
++}
++
++static const struct proc_ops x8mark_pops = {
++	.proc_write	= x8mark_write,
++};
++
++static int __init x8mark_init(void)
++{
++	proc_create("x8mark", 0200, NULL, &x8mark_pops);
++	return 0;
++}
++late_initcall(x8mark_init);

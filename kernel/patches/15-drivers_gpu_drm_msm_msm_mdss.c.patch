@@ -1,0 +1,30 @@
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -250,6 +250,7 @@
+ static int msm_mdss_enable(struct msm_mdss *msm_mdss)
+ {
+ 	int ret, i;
++	pr_info("MSM-DBG: mdss enable\n");
+ 
+ 	/*
+ 	 * Several components have AXI clocks that can only be turned on if
+@@ -326,17 +327,8 @@
+ 
+ static int msm_mdss_disable(struct msm_mdss *msm_mdss)
+ {
+-	int i;
+-
+-	clk_bulk_disable_unprepare(msm_mdss->num_clocks, msm_mdss->clocks);
+-
+-	for (i = 0; i < msm_mdss->num_mdp_paths; i++)
+-		icc_set_bw(msm_mdss->mdp_path[i], 0, 0);
+-
+-	if (msm_mdss->reg_bus_path)
+-		icc_set_bw(msm_mdss->reg_bus_path, 0, 0);
+-
+-	return 0;
++	pr_info("MSM-DBG: mdss disable (kept on, -EBUSY)\n");
++	return -EBUSY;
+ }
+ 
+ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)

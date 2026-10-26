@@ -1,0 +1,72 @@
+--- a/drivers/net/wireless/ath/ath10k/snoc.h
++++ b/drivers/net/wireless/ath/ath10k/snoc.h
+@@ -8,6 +8,8 @@
+ #define _SNOC_H_
+ 
+ #include <linux/notifier.h>
++#include <linux/completion.h>
++#include <linux/soc/qcom/pdr.h>
+ 
+ #include "hw.h"
+ #include "ce.h"
+@@ -56,6 +58,7 @@
+ 
+ struct clk_bulk_data;
+ struct pwrseq_desc;
++struct iio_channel;
+ struct regulator_bulk_data;
+ 
+ struct ath10k_snoc {
+@@ -79,13 +82,19 @@
+ 	struct pwrseq_desc *pwrseq;
+ 	struct regulator_bulk_data *vregs;
+ 	size_t num_vregs;
++	struct iio_channel *vph_pwr_chan;
+ 	struct clk_bulk_data *clks;
+ 	size_t num_clks;
+ 	struct ath10k_qmi *qmi;
+ 	struct notifier_block nb;
+ 	void *notifier;
++	struct pdr_handle *pdr;
++	struct pdr_service *pdr_wlan_fw;
++	struct completion pdr_wlan_fw_up;
++	bool pdr_wlan_fw_seen_up;
+ 	unsigned long flags;
+ 	bool xo_cal_supported;
++	bool early_power_on;
+ 	u32 xo_cal_data;
+ 	DECLARE_BITMAP(pending_ce_irqs, CE_COUNT_MAX);
+ };
+@@ -97,5 +106,32 @@
+ 
+ int ath10k_snoc_fw_indication(struct ath10k *ar, u64 type);
+ void ath10k_snoc_fw_crashed_dump(struct ath10k *ar);
++int ath10k_hw_power_on(struct ath10k *ar);
++extern bool ath10k_snoc_msa_fixed_perm;
++extern bool ath10k_snoc_skip_feature_mask;
++extern bool ath10k_snoc_skip_cal_report;
++extern bool ath10k_snoc_cal_ind_enable;
++extern bool ath10k_snoc_fw_init_done_ind;
++extern bool ath10k_snoc_req_mem_ind;
++extern bool ath10k_snoc_ini_fwlog;
++extern bool ath10k_snoc_ini_fwlog_ce;
++extern char *ath10k_snoc_mac_addr;
++extern bool ath10k_snoc_daemon_id;
++extern int ath10k_snoc_xo_cal_force;
++extern bool ath10k_snoc_skip_bdf;
++extern unsigned long long ath10k_snoc_vbatt_uv;
++extern bool ath10k_snoc_vph_pwr_iio;
++extern u32 ath10k_snoc_vph_pwr_uv;
++int ath10k_snoc_read_vph_pwr(struct ath10k *ar, u32 *uv);
++extern u32 ath10k_snoc_athdiag_addr;
++extern u32 ath10k_snoc_athdiag_len;
++extern u32 ath10k_snoc_athdiag_memtype;
++void ath10k_qmi_athdiag_trigger_now(void);
++extern char *ath10k_snoc_cal_file;
++extern bool ath10k_snoc_power_on_late;
++extern bool ath10k_snoc_mode_probe;
++int ath10k_snoc_wlan_enable(struct ath10k *ar,
++			    enum ath10k_firmware_mode fw_mode);
++extern bool ath10k_snoc_msa_skip_secure;
+ 
+ #endif /* _SNOC_H_ */

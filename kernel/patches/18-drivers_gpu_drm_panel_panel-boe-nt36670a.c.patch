@@ -1,0 +1,30 @@
+--- a/drivers/gpu/drm/panel/panel-boe-nt36670a.c
++++ b/drivers/gpu/drm/panel/panel-boe-nt36670a.c
+@@ -237,9 +237,15 @@
+ 	 * informational, request it so it stays claimed and bias-configured.
+ 	 */
+ 	panel->te_gpio = devm_gpiod_get_optional(dev, "te", GPIOD_IN);
+-	if (IS_ERR(panel->te_gpio))
+-		return dev_err_probe(dev, PTR_ERR(panel->te_gpio),
+-				     "Failed to get te-gpios\n");
++	if (IS_ERR(panel->te_gpio)) {
++		int ret = PTR_ERR(panel->te_gpio);
++
++		if (ret == -EPROBE_DEFER)
++			return ret;
++
++		dev_warn(dev, "te-gpios unavailable (%d), continuing\n", ret);
++		panel->te_gpio = NULL;
++	}
+ 
+ 	panel->dsi = dsi;
+ 	mipi_dsi_set_drvdata(dsi, panel);
+@@ -258,6 +264,8 @@
+ 	drm_panel_add(&panel->panel);
+ 
+ 	ret = mipi_dsi_attach(dsi);
++	if (!ret)
++		dev_info(dev, "MSM-DBG: panel attached\n");
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to attach to DSI host: %d\n", ret);
+ 		drm_panel_remove(&panel->panel);
