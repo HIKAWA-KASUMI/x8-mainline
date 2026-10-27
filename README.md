@@ -17,11 +17,13 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | 息屏（DPMS + 背光） | **开机自启** | `x8-screenctl` service，300s；off=背光0+DPMS off，on=DPMS on+背光恢复 |
 | 亮度调节 | **可用** | `x8-brightness [N\|+N\|-N\|on\|off\|save]`，0–100%，持久化 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
-| **SIM 读卡 + 收信号** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM），-65 dBm |
+| **SIM + LTE + 短信接收** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM）；`x8-sms` 收信 + UCS2 中文解码（5 类路由全 `uim`） |
+| **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪） |
+| IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
 | 电池 / 充电（源码就绪） | **待刷验证** | `boot.power-2.img` 已含 `qcom_fg`+`qcom_smbx`+`qcom_spmi_rradc` |
 
-以下仍未打通，原因见文末「未完成」：音频（ADSP）、GPU、
-**系统睡眠（s2idle 会变砖）**、短信/数据/通话（QMI WMS/WDS/Voice 服务已枚举，
+以下仍未打通，原因见文末「未完成」：音频（ADSP）、
+**系统睡眠（s2idle 会变砖）**、数据/通话（QMI WDS/Voice 服务已枚举，
 用户态未接）。
 
 ### SIM / modem 要点
@@ -83,6 +85,8 @@ $ ping -c2 1.1.1.1
 - `docs/DISPLAY_TOUCH_2026-10-27.md` — 显示暗区修复 + 触摸实测
 - `docs/BUILD_FORM_UNCHANGED.md` — 内建配置的不变量清单
 - `docs/POWER_SCREEN_2026-10-27.md` — 电源键 + 息屏，含 s2idle 失败记录
+- `docs/MODEM_SIM_2026-10-27.md` — modem 自启、SIM/LTE、短信接收与解码
+- `docs/GPU_ADRENO_615_2026-10-27.md` — GPU 打通、长跑验收、debugfs 陷阱
 
 ---
 
@@ -459,14 +463,14 @@ docs/               WiFi 完整攻关档案（51 节）
 
 | 子系统 | 状态 | 已确认的事实 |
 |---|---|---|
-| msm 显示栈 | ❌ 搁置 | MDSS/DPU/DSI probe 成功，~1s 后静默硬复位；非 GDSC 单因，疑 SMMU/TZ |
-| 蓝牙 (hci_qca) | ❌ 阻塞 | 加载 `hci_uart`/`btqca` 即触发 `05c6:900e` 硬复位；崩溃点未隔离（`ecc`/`ecdh` 或 serdev probe） |
-| 音频 | ❌ 未启用 | 驱动与 binding 均在树内，DTS 仍是旧的 WCD9341/SLIM 接线，待改为 PM660L 内部 codec + INT3_MI2S |
+| 音频（ADSP） | ❌ 未启用 | ADSP remoteproc 已能启动，但 DTS 仍是旧的 WCD9341/SLIM 接线，待改为 PM660L 内部 codec + INT3_MI2S |
+| 数据连接 / 通话 | ❌ 用户态未接 | IPA/rmnet 驱动已就绪；QMI WDS/Voice 服务已枚举 |
 | 电池 / 充电 | ❌ 未验证 | DTS 已挂 FG 与 SMB1355，未做电源子系统实测 |
-| GPU (Adreno 616) | ❌ 未启用 | `&gpu status="disabled"`；固件（a615_zap、a630_sqe/gmu）齐备 |
+| 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
 | Venus 视频 | ❌ 未验证 | DTS 已 `okay`，未做 v4l2 回环 |
-| IPA | ❌ 未验证 | DTS 已 `okay` |
 | 传感器 / GPS / 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
+
+> 显示、蓝牙、GPU、IPA 已从本表移出——均在当前镜像实测可用，见上方状态表。
 
 > 蓝牙的 `900e` 是 Qualcomm ramdump 模式。该平台 **warm reset 不保持 DDR**
 > （XBL 重训 DRAM），因此 pstore/ramoops 在本机物理失效，崩溃日志无法取回。

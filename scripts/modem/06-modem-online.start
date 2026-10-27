@@ -113,10 +113,14 @@ qmicli -d "$QRTR" --nas-set-system-selection-preference="lte" \
 # to transfer-only whenever the last WMS client goes away, and with no storage
 # the message is dropped on arrival. Setting them here means a message that
 # lands before x8-sms starts still gets stored instead of lost.
-for c in 0 1 2 3; do
+# 'none' matters most: ordinary messages carry no class, and left alone that
+# route is transfer-only with no storage, so the modem has nowhere to put an
+# MT message and discards it when no host client is listening.
+for c in 0 1 2 3 none; do
 	qmicli -d "$QRTR" \
 		--wms-set-routes="type=point,class=$c,storage=uim,receipt-action=store-and-notify" \
-		>/dev/null 2>&1
+		>/dev/null 2>&1 && log "SMS route class=$c -> uim" ||
+		log "SMS route class=$c failed"
 done
 log "SMS routes set to UIM storage"
 

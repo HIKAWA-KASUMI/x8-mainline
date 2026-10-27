@@ -83,13 +83,31 @@ decode_gsm7 (const guint8 *data, guint len)
     return g_string_free (out, FALSE);
 }
 
+/* Semi-octet (BCD) digits as used by the address and timestamp fields. */
+static gchar *
+unpack_bcd (const guint8 *data, guint digits)
+{
+    GString *out = g_string_new (NULL);
+    guint i;
+
+    for (i = 0; i < digits; i++) {
+        guint nib = (i % 2) ? (data[i / 2] >> 4) : (data[i / 2] & 0x0F);
+
+        if (nib == 0x0F)
+            break;
+        g_string_append_c (out, (gchar) ('0' + nib));
+    }
+
+    return g_string_free (out, FALSE);
+}
+
 /* Pull the user data out of an SMS-DELIVER TPDU and decode it. The layout is
  * fixed by 3GPP TS 23.040: SMSC length + SMSC, then the first octet, OA, PID,
  * DCS, SCTS, UDL and finally the user data. */
 static void
 describe_pdu (const guint8 *pdu, guint len)
 {
-    guint pos, smsc_len, oa_len, dcs, udl, ud_start;
+    guint pos, smsc_len, oa_len, oa_toa, dcs, udl, ud_start;
 
     g_print ("  PDU: ");
     print_hex (pdu, len);
@@ -107,11 +125,42 @@ describe_pdu (const guint8 *pdu, guint len)
         return;
 
     oa_len = pdu[pos];
-    pos += 1 + (oa_len + 1) / 2; /* length byte + address digits */
-    pos += 2;                    /* PID + DCS */
-    if (pos + 7 > len)
+    oa_toa = (pos + 1 < len) ? pdu[pos + 1] : 0;
+    pos += 2 + (oa_len + 1) / 2; /* length + TON/NPI + packed digits */
+    if (pos + 2 + 7 > len)
         return;
-    dcs = pdu[pos - 1];
+
+    if (oa_len) {
+        guint oa_bytes = (oa_len + 1) / 2;
+        const guint8 *oa = pdu + pos - oa_bytes;
+
+        if ((oa_toa & 0x70) == 0x50) {
+            /* Alphanumeric originator (e.g. "bilibili" gateway "Qsms"):
+             * the address is GSM 7-bit packed, not BCD digits. */
+            gchar *alpha = decode_gsm7 (oa, oa_bytes);
+
+            g_print ("  from: %s\n", alpha);
+            g_free (alpha);
+        } else {
+            gchar *digits = unpack_bcd (oa, oa_len);
+
+            g_print ("  from: %s%s\n",
+                     (oa_toa & 0x70) == 0x10 ? "+" : "", digits);
+            g_free (digits);
+        }
+    }
+
+    pos += 1;                    /* PID */
+    dcs = pdu[pos++];
+    {
+        gchar *scts = unpack_bcd (pdu + pos, 12);
+
+        if (scts[0]) {
+            g_print ("  time: 20%.2s-%.2s-%.2s %.2s:%.2s:%.2s\n",
+                     scts, scts + 2, scts + 4, scts + 6, scts + 8, scts + 10);
+        }
+        g_free (scts);
+    }
     pos += 7;                    /* SCTS */
     if (pos >= len)
         return;
@@ -120,12 +169,21 @@ describe_pdu (const guint8 *pdu, guint len)
     ud_start = pos;
 
     if (dcs & 0x08) {
-        /* UCS2 */
-        gchar *utf8 = g_convert ((const gchar *) pdu + ud_start, len - ud_start,
-                                 "UTF-8", "UTF-16BE", NULL, NULL, NULL);
-        if (utf8) {
-            g_print ("  text: %s\n", utf8);
-            g_free (utf8);
+        /* UCS2: UDL is the number of octets, and any trailing padding after
+         * the message must not be decoded into NUL characters. */
+        guint ud_bytes = udl;
+
+        if (ud_start + ud_bytes > len)
+            ud_bytes = len - ud_start;
+
+        if (ud_bytes >= 2) {
+            gchar *utf8 = g_convert ((const gchar *) pdu + ud_start,
+                                     ud_bytes & ~1u,
+                                     "UTF-8", "UTF-16BE", NULL, NULL, NULL);
+            if (utf8) {
+                g_print ("  text: %s\n", utf8);
+                g_free (utf8);
+            }
         }
     } else {
         guint ud_bytes = (udl * 7 + 7) / 8;
@@ -281,19 +339,14 @@ client_new_ready (QmiDevice *dev, GAsyncResult *res, gpointer user_data)
     wms_client = qmi_device_allocate_client_finish (dev, res, &error);
     if (!wms_client) {
         /* A modem that is still transitioning to online answers Internal.
-         * Retry rather than exit, otherwise the watcher dies exactly at boot
-         * when the service ordering is tightest. */
-        if (alloc_retries < 15) {
-            alloc_retries++;
-            g_printerr ("WMS client allocation failed (%s), retry %u/15 in 2s\n",
-                        error->message, alloc_retries);
-            g_error_free (error);
-            g_timeout_add_seconds (2, retry_alloc, dev);
-            return;
-        }
-        g_printerr ("failed to allocate WMS client: %s\n", error->message);
+         * Never give up: this service must survive exactly the boot window
+         * when the ordering is tightest, and a dead watcher means the modem
+         * has no client and silently drops every incoming message. */
+        alloc_retries++;
+        g_printerr ("WMS client allocation failed (%s), retry %u in 2s\n",
+                    error->message, alloc_retries);
         g_error_free (error);
-        g_main_loop_quit (main_loop);
+        g_timeout_add_seconds (2, retry_alloc, dev);
         return;
     }
 
@@ -389,10 +442,30 @@ device_new_ready (GObject *source, GAsyncResult *res, gpointer user_data)
                      (GAsyncReadyCallback) device_open_ready, NULL);
 }
 
+/* musl has no locale support, so glib's g_print() always converts UTF-8 to
+ * the C locale charset and replaces every non-ASCII character with '*'.
+ * Write the already-UTF-8 string through unchanged instead. */
+static void
+utf8_print (const gchar *s)
+{
+    fputs (s, stdout);
+    fflush (stdout);
+}
+
+static void
+utf8_printerr (const gchar *s)
+{
+    fputs (s, stderr);
+    fflush (stderr);
+}
+
 int
 main (int argc, char **argv)
 {
     gboolean list = FALSE;
+
+    g_set_print_handler (utf8_print);
+    g_set_printerr_handler (utf8_printerr);
 
     if (argc > 1 && g_str_equal (argv[1], "list"))
         list = TRUE;

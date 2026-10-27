@@ -18,15 +18,27 @@ depend() {
 
 start() {
 	ebegin "Starting SMS watcher"
+	# Supervise the watcher: if the QMI link goes away the process exits, and
+	# a dead watcher makes the modem fall back to "transfer-only", silently
+	# dropping every incoming message. Restart it until the service is stopped.
 	start-stop-daemon --start --background \
 		--make-pidfile --pidfile /run/x8-sms.pid \
 		--exec /bin/sh -- -c \
-		'exec /usr/local/bin/x8-sms watch >>/var/log/x8-sms.log 2>&1'
+		'child=""
+		trap "kill \$child 2>/dev/null; exit 0" TERM INT
+		while [ ! -e /run/x8-sms.stop ]; do
+			/usr/local/bin/x8-sms watch >>/var/log/x8-sms.log 2>&1 &
+			child=$!
+			wait $child
+			sleep 3
+		done'
 	eend $?
 }
 
 stop() {
 	ebegin "Stopping SMS watcher"
+	touch /run/x8-sms.stop
 	start-stop-daemon --stop --pidfile /run/x8-sms.pid --retry TERM/5/KILL/5
+	rm -f /run/x8-sms.stop
 	eend $?
 }
