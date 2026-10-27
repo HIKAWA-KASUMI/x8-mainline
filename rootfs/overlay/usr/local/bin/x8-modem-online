@@ -25,26 +25,83 @@ log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 command -v qmicli >/dev/null 2>&1 || { log "qmicli missing (apk add qmi-utils)"; exit 1; }
 
+# Start the MSS remoteproc.
+#
+# Nothing in this tree brings it up on its own. The bootloader leaves
+# 4080000.remoteproc at "available" and the qcom-q6v5-mss driver is bound but
+# idle; ath10k probes early and waits on the wlan_pd protection domain, which
+# never arrives until someone asks the remoteproc to run. A plain
+# `echo start > state` is what kicks it off. Doing that here also brings WLAN
+# up, because ath10k is already parked on the PDR handshake.
+for r in /sys/class/remoteproc/remoteproc*; do
+	[ -f "$r/name" ] || continue
+	[ "$(cat "$r/name" 2>/dev/null)" = "4080000.remoteproc" ] || continue
+	if [ "$(cat "$r/state" 2>/dev/null)" = "offline" ]; then
+		echo start > "$r/state" 2>/dev/null &&
+			log "remoteproc start requested" ||
+			log "remoteproc start failed"
+	fi
+done
+
 # Wait for the modem remoteproc to be running before touching QMI.
+#
+# MBA + MPSS loading takes a few seconds once started, and the PDR handshake
+# for wlan_pd has to complete before the QMI services appear. Until then every
+# QMI call fails, so waiting here is not optional.
 i=0
-while [ $i -lt 60 ]; do
+rp_state=""
+while [ $i -lt 300 ]; do
 	for r in /sys/class/remoteproc/remoteproc*; do
 		[ -f "$r/name" ] || continue
 		[ "$(cat "$r/name" 2>/dev/null)" = "4080000.remoteproc" ] || continue
-		[ "$(cat "$r/state" 2>/dev/null)" = "running" ] && break 2
+		rp_state=$(cat "$r/state" 2>/dev/null)
+		[ "$rp_state" = "running" ] && break 2
 	done
 	sleep 2
 	i=$((i + 1))
 done
+if [ "$rp_state" != "running" ]; then
+	log "remoteproc never came up (state=$rp_state), giving up"
+	exit 1
+fi
+log "remoteproc running after ${i}s"
 
-mode=$(qmicli -d "$QRTR" --dms-get-operating-mode 2>/dev/null |
-	grep -o "Mode: '.*'" | cut -d"'" -f2)
-log "operating mode on entry: ${mode:-unknown}"
+# The remoteproc reports "running" the moment the start is accepted, but MBA
+# and MPSS still have to load and the PDR handshake for wlan_pd has to finish
+# before the QMI services answer. Poll until DMS responds instead of sampling
+# once and giving up -- that race is what made an earlier boot log an
+# operating mode of "unknown" and then fail.
+i=0
+mode=""
+while [ $i -lt 90 ]; do
+	mode=$(qmicli -d "$QRTR" --dms-get-operating-mode 2>/dev/null |
+		grep -o "Mode: '.*'" | cut -d"'" -f2)
+	[ -n "$mode" ] && break
+	sleep 2
+	i=$((i + 1))
+done
+log "operating mode on entry: ${mode:-unknown} (after $((i * 2))s)"
+
+if [ -z "$mode" ]; then
+	log "QMI never answered, giving up"
+	exit 1
+fi
 
 if [ "$mode" != "online" ]; then
-	qmicli -d "$QRTR" --dms-set-operating-mode=online >/dev/null 2>&1 ||
-		{ log "failed to set online"; exit 1; }
-	log "switched to online"
+	# Retry: the first attempt can still land while the modem is settling.
+	i=0
+	while [ $i -lt 10 ]; do
+		if qmicli -d "$QRTR" --dms-set-operating-mode=online >/dev/null 2>&1; then
+			log "switched to online (attempt $((i + 1)))"
+			break
+		fi
+		i=$((i + 1))
+		sleep 2
+	done
+	if [ $i -ge 10 ]; then
+		log "failed to set online after 10 attempts"
+		exit 1
+	fi
 fi
 
 # Pin to LTE. --nas-set-system-selection-preference needs the modem to be

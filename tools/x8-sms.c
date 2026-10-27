@@ -33,9 +33,11 @@ static GMainLoop *main_loop;
 static QmiDevice *device;
 static QmiClientWms *wms_client;
 static guint pending_reads;
+static guint alloc_retries;
 
 static void send_raw_read (guint record);
 static void device_new_ready (GObject *source, GAsyncResult *res, gpointer user_data);
+static void alloc_client (QmiDevice *dev);
 
 static void
 print_hex (const guint8 *data, guint len)
@@ -264,6 +266,13 @@ start_listing (gpointer unused)
     return G_SOURCE_REMOVE;
 }
 
+static gboolean
+retry_alloc (gpointer dev)
+{
+    alloc_client ((QmiDevice *) dev);
+    return G_SOURCE_REMOVE;
+}
+
 static void
 client_new_ready (QmiDevice *dev, GAsyncResult *res, gpointer user_data)
 {
@@ -271,6 +280,17 @@ client_new_ready (QmiDevice *dev, GAsyncResult *res, gpointer user_data)
 
     wms_client = qmi_device_allocate_client_finish (dev, res, &error);
     if (!wms_client) {
+        /* A modem that is still transitioning to online answers Internal.
+         * Retry rather than exit, otherwise the watcher dies exactly at boot
+         * when the service ordering is tightest. */
+        if (alloc_retries < 15) {
+            alloc_retries++;
+            g_printerr ("WMS client allocation failed (%s), retry %u/15 in 2s\n",
+                        error->message, alloc_retries);
+            g_error_free (error);
+            g_timeout_add_seconds (2, retry_alloc, dev);
+            return;
+        }
         g_printerr ("failed to allocate WMS client: %s\n", error->message);
         g_error_free (error);
         g_main_loop_quit (main_loop);
@@ -304,7 +324,12 @@ device_open_ready (QmiDevice *dev, GAsyncResult *res, gpointer user_data)
     }
 
     g_print ("QMI device open\n");
+    alloc_client (dev);
+}
 
+static void
+alloc_client (QmiDevice *dev)
+{
     qmi_device_allocate_client (
         dev, QMI_SERVICE_WMS, QMI_CID_NONE, QMI_TIMEOUT, NULL,
         (GAsyncReadyCallback) client_new_ready, NULL);

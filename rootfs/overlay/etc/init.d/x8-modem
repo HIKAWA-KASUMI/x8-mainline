@@ -3,8 +3,12 @@
 #
 # The modem firmware boots in DMS "shutting-down". UIM works in that state
 # (the card can be read) but NAS never registers. This service flips it to
-# online and pins it to LTE -- leaving it automatic makes the firmware
-# rescan all RATs ~3s after the first registration and wedge the RF chain.
+# online, pins it to LTE, and points the SMS routes at SIM storage.
+#
+# It runs in the foreground: x8-sms needs a modem that is already online,
+# otherwise its WMS client allocation races the online transition and the
+# modem answers "Internal". The helper has its own timeout, so this cannot
+# hang the boot indefinitely.
 
 name="x8-modem"
 description="Bring the X8 modem online and pin it to LTE"
@@ -17,6 +21,9 @@ depend() {
 
 start() {
 	ebegin "Bringing modem online"
-	/usr/local/bin/x8-modem-online 60 &
-	eend 0
+	# The wait for MSS can legitimately take ~160s on a cold boot (see the
+	# comment in the helper), so allow a generous registration window after
+	# that. The helper bounds its own total run time.
+	/usr/local/bin/x8-modem-online 120
+	eend $?
 }

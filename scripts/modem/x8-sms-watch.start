@@ -13,8 +13,7 @@ description="Keep a WMS client attached and log incoming SMS"
 
 depend() {
 	need localmount
-	after x8-modem
-	use x8-modem
+	need x8-modem
 }
 
 start() {
