@@ -135,24 +135,6 @@
 -			link-name = "SLIM Playback";
 +		int0-playback-dai-link {
 +			link-name = "INT0 MI2S Playback";
-+
-+			cpu {
-+				sound-dai = <&q6afedai LPI_MI2S_RX_0>;
-+			};
-+
-+			platform {
-+				sound-dai = <&q6routing>;
-+			};
-+
-+			/* MSM digital codec (INT0 MI2S <-> PM660L analog)
-+			 * + PM660L analog codec (AIF1_PB). */
-+			codec {
-+				sound-dai = <&msm_dig_codec 0>, <&pm660l_analog 0>;
-+			};
-+		};
-+
-+		int1-playback-dai-link {
-+			link-name = "SEC MI2S Playback";
  
  			cpu {
 -				/* Logical AFE backend id: q6afe.c port_maps[]
@@ -165,7 +147,7 @@
 -				 * (14). SLIMBUS_7 would need new port_maps[] and
 -				 * binding-header entries. */
 -				sound-dai = <&q6afedai SLIMBUS_0_RX>;
-+				sound-dai = <&q6afedai SECONDARY_MI2S_RX>;
++				sound-dai = <&q6afedai LPI_MI2S_RX_0>;
  			};
  
  			platform {
@@ -177,21 +159,22 @@
 -			 * control). Speaker path: AIF1_PB -> RX INT3/INT4 MIX
 -			 * (UCM kcontrols) -> LINEOUT1/2 PA -> tfa9874 analog
 -			 * in. */
-+			/* TFA9874 smart PA on sec-mi2s (LPI i2s1) */
++			/* MSM digital codec (INT0 MI2S <-> PM660L analog)
++			 * + PM660L analog codec (AIF1_PB). */
  			codec {
 -				sound-dai = <&wcd9341 0>, <&tfa9874>;
-+				sound-dai = <&tfa9874>;
++				sound-dai = <&msm_dig_codec 0>, <&pm660l_analog 0>;
  			};
  		};
  
 -		slim-capture-dai-link {
 -			link-name = "SLIM Capture";
-+		int3-capture-dai-link {
-+			link-name = "INT3 MI2S Capture";
++		int1-playback-dai-link {
++			link-name = "SEC MI2S Playback";
  
  			cpu {
 -				sound-dai = <&q6afedai SLIMBUS_0_TX>;
-+				sound-dai = <&q6afedai LPI_MI2S_TX_3>;
++				sound-dai = <&q6afedai SECONDARY_MI2S_RX>;
  			};
  
  			platform {
@@ -201,8 +184,25 @@
 -			/* wcd934x slim DAI 1 = wcd934x_tx1 (AIF1_CAP);
 -			 * AMIC1..4 + DMIC muxing is done from UCM
 -			 * (ADC1/2 MUX, TX INT1..MIX). */
++			/* TFA9874 smart PA on sec-mi2s (LPI i2s1) */
  			codec {
 -				sound-dai = <&wcd9341 1>;
++				sound-dai = <&tfa9874>;
++			};
++		};
++
++		int3-capture-dai-link {
++			link-name = "INT3 MI2S Capture";
++
++			cpu {
++				sound-dai = <&q6afedai LPI_MI2S_TX_3>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			codec {
 +				sound-dai = <&msm_dig_codec 1>, <&pm660l_analog 1>;
  			};
  		};
@@ -470,7 +470,27 @@
  	status = "okay";
  };
  
-@@ -938,7 +1091,20 @@
+@@ -889,6 +1042,19 @@
+ };
+ 
+ /*
++ * PM660 PON watchdog (same register block as pm8916). With this, userspace can
++ * arm a PMIC-level timer that resets the SoC even when the APSS is dead
++ * (e.g. after a modem/ADSP crash lands the device in the QUSB_BULK 900e
++ * crashdump state, which cannot be recovered over USB).
++ */
++&pon {
++	watchdog {
++		compatible = "qcom,pm8916-wdt";
++		timeout-sec = <60>;
++	};
++};
++
++/*
+  * Storage: eMMC on SDCC1 (stock androidboot.bootdevice=7c4000.sdhci).
+  * Stock supplies: vdd = pm660l_l4 (2.95 V), vdd-io = pm660_l8 (1.8 V).
+  * TODO: qcom,ddr-config + CQE (HS400 enhanced strobe) tuning not ported;
+@@ -938,7 +1104,20 @@
  	 * qcom,gpio-connect = <&tlmm 80>), claimed as an interrupt below;
  	 * keeping the old pyxis "<80 5>" range would fail the pin request
  	 * (audio gap closed 2026-10-08, AUDIO_ROUTE_B risk R5 retired). */
@@ -492,7 +512,7 @@
  
  	/* GPIOs for display panel (TE 10 / reset 75, same as pyxis) */
  	panel_default: panel-default-state {
-@@ -1006,6 +1172,24 @@
+@@ -1006,6 +1185,24 @@
  		};
  	};
  
@@ -517,7 +537,7 @@
  	/* MicroSD card-detect (stock: TLMM 96) */
  	sdcard_default: sdc2-cd {
  		pins = "gpio96";
-@@ -1070,14 +1254,20 @@
+@@ -1070,14 +1267,20 @@
  &mss_pil {
  	status = "okay";
  	firmware-name = "qcom/sdm710/m1852/mba.mbn",
@@ -540,7 +560,7 @@
  };
  
  &gpu {
-@@ -1085,7 +1275,12 @@
+@@ -1085,7 +1288,12 @@
  };
  
  &gpu_zap_shader {
@@ -554,7 +574,7 @@
  };
  
  &venus {
-@@ -1114,15 +1309,16 @@
+@@ -1114,15 +1322,16 @@
  /* LPASS BAM that feeds the SLIM NGD (stock slimbus_bam_physical) */
  &soc {
  	slimbam: dma-controller@62d84000 {
@@ -575,7 +595,7 @@
  		iommus = <&apps_smmu 0x182d 0x0>;
  		status = "okay";
  	};
-@@ -1180,9 +1376,9 @@
+@@ -1180,9 +1389,9 @@
  				interrupt-controller;
  				#interrupt-cells = <1>;
  
@@ -588,7 +608,7 @@
  				slim-ifc-dev = <&wcd9341_ifd>;
  
  				#sound-dai-cells = <1>;
-@@ -1223,14 +1419,24 @@
+@@ -1223,14 +1432,24 @@
  };
  
  &q6afedai {
@@ -619,7 +639,7 @@
  	};
  };
  
-@@ -1476,3 +1682,21 @@
+@@ -1476,3 +1695,21 @@
  		sarsensor_int_suspend = "/dtbo-dummy";
  	};
  };

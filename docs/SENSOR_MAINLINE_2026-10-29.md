@@ -1,0 +1,96 @@
+# 传感器 mainline 路线（ADSP SSC over QRTR）— 2026-10-29 准备稿
+
+状态：**未上机验证**。用户要求 GPS 之后做传感器；GPS 会话把设备带进 900e（见
+`research/GPS_LOC_2026-10-29.md`），传感器实机测试要等设备恢复。本文把链路、证据、
+工具和测试顺序先定下来。
+
+## 1. 硬件与既有结论（不再重复劳动）
+
+- 运动/光感/距感/磁力等**全部在 ADSP 的 SSC/SNS 框架**上（不是 SLPI，SDM710 没有 SLPI；
+  4.9 vendor 路线 2026-10-15 已实测 11 个传感器在线，详见 `docs/sensor-bringup.md`）。
+- AP 侧可见的传感器只有 **SX9310 SAR**（i2c8 0x28，TLMM 116 中断）。我们的 DTS 已挂好
+  （`proximity@28`，含 vdd/svdd 与 pinctrl）。
+- vendor 路线要点（可直接复用协议）：
+  - QMI 服务 **SSC = 0x190, instance 1**；Control msg 0x20，Report Large 0x21 / Small 0x22。
+  - Control 输入 TLV 0x01 Data = **u16 长度前缀 + protobuf**；输出 Data 同样带 u16 前缀。
+  - protobuf：`sns_client_request_msg{suid=1, msg_id=2, susp_config=3, request=4}`，
+    SUID 客户端 uid = 0xABABABABABABABAB；std sensor enable 513/on-change 514/event 1025；
+    SUID 512/768；proximity 769；hall 770 等。
+  - **就绪探针**：`SUID("registry")` 返回 1 uid = SNS 注册表已加载；0 uid = 文件服务没喂上。
+  - vendor 文件服务 = `adsprpcd sensorspd`（bionic），读 `/vendor/etc/sensors/config/*.json`
+    与 `/persist/sensors/registry`（p45，只读挂载即可）。
+- 本机 `--list` 实测 UID 清单见 `docs/sensor-bringup.md`（accel=ICM206XX、gyro、mag=MMC5603、
+  light/prox=STK3X1X、hall=ROHM BU52053 等）。
+
+## 2. mainline 链路
+
+```
+用户态客户端 (libssc 或 tools/ssc-qrtr.py)
+   │ QMI over QRTR (AF_QIPCRTR)，NS 查 service 0x190/inst 1 → (node,port)
+   ▼
+ADSP firmware SSC/SNS ──(fastrpc 反向文件请求)──► hexagonrpcd（pmOS 开源替代 adsprpcd）
+   │                                               ├─ /vendor/etc/sensors/config/*.json
+   │                                               └─ /persist/sensors/registry
+   ▼
+ICM206xx / MMC5603 / STK3X1X / BU52053 ...
+```
+
+mainline 侧已具备的条件：
+
+- ADSP 已由 `qcom_q6v5_pas` 拉起（remoteproc running）。
+- `CONFIG_QRTR=y` / `QRTR_SMD=y`；`CONFIG_QCOM_FASTRPC=m`（hexagonrpcd 需要）。
+- **ADSP 的 QMI 栈在 QRTR 上可达**：2026-10-29 用 `qmicli -d qrtr://1 --loc-get-engine-lock`
+  得到 QMI 协议错误 (3) "Internal"（说明远端 QMI 服务在应答，只是没有 LOC 服务）——
+  与 modem（qrtr://0）区分开。SSC 服务应在同一节点上经 NS 发现。
+- 参考设备：`device-google-sargo`（同代 SDM670）依赖 `hexagonrpcd`，配
+  `hexagonrpcd_fw_dir=/usr/share/qcom/sdm670/Google/sargo` 与
+  `81-libssc-*.rules`。`hexagonrpcd` 在 Alpine/pmOS 仓库有包（sargo 直接依赖）；
+  `libssc` 若仓库里没有现成包，先用我们的 `ssc-qrtr.py` 验证链路，再考虑打包。
+
+仍需解决（按顺序）：
+
+1. **NS 查找 SSC(0x190/1) 的 node/port**（工具已写，未跑）。
+2. **hexagonrpcd 的 fw_dir 内容**：需要一份 vendor 根目录树（至少
+   `/vendor/etc/sensors/config/*.json`；设备上有 stock vendor 分区可挂载/复制）。
+   sargo 用 firmware 包铺到 `/usr/share/qcom/...`；X8 可以把 vendor 分区只读挂到某处，
+   把 `hexagonrpcd_fw_dir` 指过去。
+3. **/persist 注册表**：`mmcblk0p45` 只读挂载（SNS registry 只读即可就绪）。
+4. **客户端**：优先用现成 `libssc`（包）或先跑我们的 Python 工具验证链路；
+   AP 侧 SX9310 走内核 iio（`sx9310` 驱动已编进内核？→ 上机 `ls /sys/bus/iio/devices` 验证；
+   注意 i2c8 是 QUPv3 SE，曾有总线 hang 前科，先只 probe 不 streaming）。
+5. 稳定性：SNS 是 ADSP 固件，异常同样可能 900e。**测试前先武装 PMIC 看门狗**
+   （`artifacts/boot.wdt.img`，见 GPS 文档 §3）。
+
+## 3. 工具
+
+- `tools/ssc-qrtr.py`（新增）：`tools/ssc-probe.py` 的 QRTR 版——协议/编解码完全一致，
+  只把传输从 AF_MSM_IPC 换成 AF_QIPCRTR（NS 查 0x190/1，QMI 帧不变）。
+  用法：
+  ```
+  python3 ssc-qrtr.py --suid registry        # 就绪探针（0 uid = hexagonrpcd 没喂上）
+  python3 ssc-qrtr.py --list                 # 枚举 data_type → UID
+  python3 ssc-qrtr.py --accel --rate 10 --run 10
+  python3 ssc-qrtr.py --node N --port P ...  # 跳过 NS，直连
+  ```
+  未上机验证；先在设备上 `--suid registry`（最小风险，只读）。
+- `tools/sns-proto-extract.py`：从 vendor libssc.so 提 protobuf schema（已有）。
+
+## 4. 上机顺序（恢复设备后）
+
+1. 长按电源恢复；确认 `uptime`、ADSP running、DNS/SSH 正常。
+2. 刷 `artifacts/boot.wdt.img`（dd 到 boot 分区 + reboot），确认
+   `/sys/class/watchdog/watchdog0/identity` = "QCOM PM8916 PON WDT"，做一次复位实测。
+3. 武装看门狗：`/tmp/x8-wdt-pet 60 &`（守护喂狗）。
+4. `python3 ssc-qrtr.py --suid registry`：预期 0 uid（无 hexagonrpcd）。若服务直接拒绝/超时，
+   检查 QRTR 节点与 NS（`--node/--port` 手动指定）。
+5. `apk add hexagonrpcd`；按 sargo 模式配置 fw_dir（指向 vendor 分区挂载点）+ /persist 只读挂载；
+   重启 hexagonrpcd 后再探针，预期 1 uid。
+6. `--list` 枚举 → `--accel --rate 10 --run 10` 验证物理量（z≈9.8）。
+7. 全部通过后再考虑 libssc / iio 桥接给应用（Phosh/gnome-sensors 用 libssc）。
+
+## 5. 风险与备注
+
+- ADSP/SNS 操作与 GPS 一样可能触发 900e；所有会话实验都应在 PMIC 看门狗武装后进行。
+- SSC 就绪依赖 vendor 配置文件；若 vendor 分区不可用，需要从备份提取
+  `/vendor/etc/sensors/config`（`backup/` 里没有 userdata，但 vendor 分区在设备上）。
+- `qrtr://1` 是否就是 ADSP、SSC 的 port 是多少，以 NS 查找结果为准（工具会打印）。

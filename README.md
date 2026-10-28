@@ -90,6 +90,8 @@ $ ping -c2 1.1.1.1
 - `docs/GPU_ADRENO_615_2026-10-27.md` — GPU 打通、长跑验收、debugfs 陷阱
 - `docs/GPU_STATE_DUMP_CRASH_OFFLINE_2026-10-28.md` — debugfs gpu 转储崩溃离线分析、guard 补丁与实测
 - `docs/TFA_SPEAKER_2026-10-29.md` — TFA9874 扬声器：真容器、amixer oops 修复、SEC MI2S 链路、keeper 超时根因（已出声）
+- `docs/GPS_LOC_2026-10-29.md` — GPS 实测：QMI LOC over QRTR 打通、follow-nmea 触发 900e、PMIC 看门狗自救方案
+- `docs/SENSOR_MAINLINE_2026-10-29.md` — 传感器 mainline 路线：ADSP SSC over QRTR + hexagonrpcd + ssc-qrtr 工具
 
 ---
 
@@ -471,13 +473,20 @@ docs/               WiFi 完整攻关档案（51 节）
 | 电池 / 充电 | ⚠️ 基础可用 | 插拔/充放电/FG 实测通过；容量模型未校准（3050mAh 初始猜测），SMB1355 并联快充未接 |
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
 | Venus 视频 | ❌ 未验证 | DTS 已 `okay`，未做 v4l2 回环 |
-| 传感器 / GPS / 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
+| GPS（GNSS, QMI LOC） | ⚠️ 服务已通，会话崩溃 | `qmicli -d qrtr://0` 可读引擎锁/工作模式、`--loc-start` 成功；2026-10-29 在 `--loc-follow-nmea` 期间 modem 崩溃 → 整机 900e（需长按电源），NMEA/定位未验证。下次按 pmOS sargo 配方（`--loc-set-engine-lock=mt` + `--loc-set-nmea-types=all`）+ 看门狗 + 室外测试。见 `docs/GPS_LOC_2026-10-29.md` |
+| 传感器（ADSP SSC） | ❌ 用户态未接 | 运动/光/距全部在 ADSP SNS（QMI svc 0x190）；AP 侧仅 SX9310（DTS 已挂）。mainline 需 hexagonrpcd + vendor 传感器配置 + /persist + QRTR 客户端（`tools/ssc-qrtr.py` 已备，未测）。见 `docs/SENSOR_MAINLINE_2026-10-29.md` |
+| 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
 
 > 显示、蓝牙、GPU、IPA 已从本表移出——均在当前镜像实测可用，见上方状态表。
 
 > 蓝牙的 `900e` 是 Qualcomm ramdump 模式。该平台 **warm reset 不保持 DDR**
 > （XBL 重训 DRAM），因此 pstore/ramoops 在本机物理失效，崩溃日志无法取回。
 > 只能靠隔离实验（逐级加载、DTB 里单独 disable 节点）定位。
+>
+> **900e 自救（prepared，未上机验证）**：内核已加 `CONFIG_PM8916_WATCHDOG` + DTS
+> `&pon { watchdog { ... } }`（PM660 PON 看门狗，寄存器块与 pm8916 相同），构建出
+> `artifacts/boot.wdt.img`。用户态武装后，即使 modem/ADSP 崩溃把整机带进 900e，
+> PMIC 也会到点复位整机 → 自动回到已刷 boot。见 `docs/GPS_LOC_2026-10-29.md` §3。
 
 ---
 
