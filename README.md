@@ -465,7 +465,7 @@ docs/               WiFi 完整攻关档案（51 节）
 
 | 子系统 | 状态 | 已确认的事实 |
 |---|---|---|
-| 音频（ADSP） | **可用** | 听筒（PM660L PDM）与扬声器（TFA9874，SEC MI2S）均已出声且无杂音；关键是 LPI 引脚 keeper 必须常驻（旧版 10 分钟超时会静音），见 `docs/TFA_SPEAKER_2026-10-29.md`、`modules/lpi-keeper/` |
+| 音频（ADSP） | **扬声器可用** | 扬声器（TFA9874，SEC MI2S）已出声且无杂音（用户实测）；听筒（PM660L PDM）此前已出声，但音质/杂音未验证。关键是 LPI 引脚 keeper 必须常驻（旧版 10 分钟超时会静音），见 `docs/TFA_SPEAKER_2026-10-29.md`、`modules/lpi-keeper/` |
 | 数据连接 / 通话 | ❌ 用户态未接 | IPA/rmnet 驱动已就绪；QMI WDS/Voice 服务已枚举 |
 | 电池 / 充电 | ❌ 未验证 | DTS 已挂 FG 与 SMB1355，未做电源子系统实测 |
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
