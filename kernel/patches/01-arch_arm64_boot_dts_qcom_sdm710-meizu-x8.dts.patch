@@ -8,7 +8,7 @@
  #include <dt-bindings/input/input.h>
  #include <dt-bindings/input/qcom,spmi-haptics.h>
  #include <dt-bindings/leds/common.h>
-@@ -55,6 +56,53 @@
+@@ -55,6 +56,87 @@
  		hsuart0 = &uart6;
  	};
  
@@ -59,10 +59,44 @@
 +		};
 +	};
 +
++
++	i2c_smartpa: i2c-smartpa {
++		compatible = "i2c-gpio";
++		scl-gpios = <&tlmm 66 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		sda-gpios = <&tlmm 65 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++	
++		pinctrl-names = "default";
++		pinctrl-0 = <&qup_i2c8_gpio>;
++	
++		i2c-gpio,delay-us = <2>;	/* ~100 kHz */
++		#address-cells = <1>;
++		#size-cells = <0>;
++	
++		tfa9874: speaker-amp@34 {
++			compatible = "tfa,tfa9874";
++			reg = <0x34>;
++			reset-gpios = <&tlmm 67 GPIO_ACTIVE_HIGH>;
++			#sound-dai-cells = <0>;
++		};
++	
++		proximity@28 {
++			compatible = "semtech,sx9310";
++			reg = <0x28>;
++	
++			interrupts-extended = <&tlmm 116 IRQ_TYPE_EDGE_FALLING>;
++	
++			pinctrl-names = "default";
++			pinctrl-0 = <&sx9310_default>;
++	
++			vdd-supply = <&vreg_l3b_3p0>;
++			svdd-supply = <&vreg_l13a_1p8>;	/* stock vdd1 = pm660_l13 */
++		};
++	};
++
  	/* X8's LK does NOT inject /memory into the boot DTB (stock 4.9 gets
  	 * the real map from XBL through a private channel), so the sdm670.dtsi
  	 * placeholder reg = <0 0x80000000 0 0> survives to runtime and the
-@@ -67,8 +115,8 @@
+@@ -67,8 +149,8 @@
  		      <0x0 0x85d00000 0x0 0x100000>,   /*   1M  */
  		      <0x0 0x85f00000 0x0 0xc0000>,    /* 768K  */
  		      <0x0 0x88f00000 0x0 0x1c00000>,  /*  28M  */
@@ -73,7 +107,178 @@
  	};
  
  	chosen {
-@@ -567,29 +615,13 @@
+@@ -191,6 +273,19 @@
+ 	sound {
+ 		compatible = "qcom,sdm660-sndcard";
+ 		model = "Meizu-X8";
++		clocks = <&q6afecc LPASS_CLK_ID_MCLK_2 LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
++		clock-names = "mclk2";
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&sec_mi2s_mclk_active>;
++
++		audio-routing =
++			"PDM_IN_RX1", "PDM_OUT_RX1",
++			"PDM_IN_RX2", "PDM_OUT_RX2",
++			"PDM_IN_RX3", "PDM_OUT_RX3",
++			"ADC1_IN", "ADC1_OUT",
++			"ADC2_IN", "ADC2_OUT",
++			"ADC3_IN", "ADC3_OUT";
+ 
+ 		mm1-dai-link {
+ 			link-name = "MultiMedia1";
+@@ -232,52 +327,54 @@
+ 			};
+ 		};
+ 
+-		slim-playback-dai-link {
+-			link-name = "SLIM Playback";
++		int0-playback-dai-link {
++			link-name = "INT0 MI2S Playback";
++
++			cpu {
++				sound-dai = <&q6afedai LPI_MI2S_RX_0>;
++			};
++
++			platform {
++				sound-dai = <&q6routing>;
++			};
++
++			/* MSM digital codec (INT0 MI2S <-> PM660L analog)
++			 * + PM660L analog codec (AIF1_PB). */
++			codec {
++				sound-dai = <&msm_dig_codec 0>, <&pm660l_analog 0>;
++			};
++		};
++
++		int1-playback-dai-link {
++			link-name = "SEC MI2S Playback";
+ 
+ 			cpu {
+-				/* Logical AFE backend id: q6afe.c port_maps[]
+-				 * translates SLIMBUS_0_RX -> firmware port
+-				 * 0x4000 (stock DT lists 0x4000-0x4011 as the
+-				 * SLIM backends of this ADSP).
+-				 * TODO(audio): confirm WCD9341 hangs off SLIM0
+-				 * (the physical NGD has cell-index 1); if COPP
+-				 * open fails try SLIMBUS_1_RX (4) .. SLIMBUS_6_RX
+-				 * (14). SLIMBUS_7 would need new port_maps[] and
+-				 * binding-header entries. */
+-				sound-dai = <&q6afedai SLIMBUS_0_RX>;
++				sound-dai = <&q6afedai SECONDARY_MI2S_RX>;
+ 			};
+ 
+ 			platform {
+ 				sound-dai = <&q6routing>;
+ 			};
+ 
+-			/* wcd934x slim DAI 0 = wcd934x_rx1 (AIF1_PB). tfa9874
+-			 * rides along as a DAPM-only codec (analog PA, I2C
+-			 * control). Speaker path: AIF1_PB -> RX INT3/INT4 MIX
+-			 * (UCM kcontrols) -> LINEOUT1/2 PA -> tfa9874 analog
+-			 * in. */
++			/* TFA9874 smart PA on sec-mi2s (LPI i2s1) */
+ 			codec {
+-				sound-dai = <&wcd9341 0>, <&tfa9874>;
++				sound-dai = <&tfa9874>;
+ 			};
+ 		};
+ 
+-		slim-capture-dai-link {
+-			link-name = "SLIM Capture";
++		int3-capture-dai-link {
++			link-name = "INT3 MI2S Capture";
+ 
+ 			cpu {
+-				sound-dai = <&q6afedai SLIMBUS_0_TX>;
++				sound-dai = <&q6afedai LPI_MI2S_TX_3>;
+ 			};
+ 
+ 			platform {
+ 				sound-dai = <&q6routing>;
+ 			};
+ 
+-			/* wcd934x slim DAI 1 = wcd934x_tx1 (AIF1_CAP);
+-			 * AMIC1..4 + DMIC muxing is done from UCM
+-			 * (ADC1/2 MUX, TX INT1..MIX). */
+ 			codec {
+-				sound-dai = <&wcd9341 1>;
++				sound-dai = <&msm_dig_codec 1>, <&pm660l_analog 1>;
+ 			};
+ 		};
+ 	};
+@@ -397,6 +494,8 @@
+ 			regulator-min-microvolt = <1800000>;
+ 			regulator-max-microvolt = <1800000>;
+ 			regulator-enable-ramp-delay = <250>;
++			/* SX9310 vdd1 + TFA9874 VDDIO (stock: 2 users) */
++			regulator-always-on;
+ 		};
+ 
+ 		vreg_l14a_1p8: ldo14 {
+@@ -553,6 +652,61 @@
+ 				regulator-max-microvolt = <6000000>;
+ 			};
+ 		};
++
++		/* PM660L audio analog codec (stock analog-codec@f000):
++		 * SPMI registers at 0xf000, LINEOUT1/2 -> TFA9874 analog in,
++		 * internal MCLK 9.6 MHz. Supplies: S4 for VDDA/PA,
++		 * PM660L L7 for mic bias (stock rails). */
++		pm660l_analog: analog-codec@f000 {
++			compatible = "qcom,pmic-analog-codec";
++			reg = <0xf000 0x200>;
++			#address-cells = <2>;
++			#size-cells = <0>;
++			#sound-dai-cells = <1>;
++			interrupt-parent = <&spmi_bus>;
++			interrupts =
++				<0x3 0xf0 0x0 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x1 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x2 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x3 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x4 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x5 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x6 IRQ_TYPE_NONE>,
++				<0x3 0xf0 0x7 IRQ_TYPE_NONE>,
++				<0x3 0xf1 0x0 IRQ_TYPE_NONE>,
++				<0x3 0xf1 0x1 IRQ_TYPE_NONE>,
++				<0x3 0xf1 0x2 IRQ_TYPE_NONE>,
++				<0x3 0xf1 0x3 IRQ_TYPE_NONE>,
++				<0x3 0xf1 0x4 IRQ_TYPE_NONE>,
++				<0x3 0xf1 0x5 IRQ_TYPE_NONE>;
++			interrupt-names = "spk_cnp_int", "spk_clip_int",
++				"spk_ocp_int", "ins_rem_det1", "but_rel_det",
++				"but_press_det", "ins_rem_det", "mbhc_int",
++				"ear_ocp_int", "hphr_ocp_int", "hphl_ocp_det",
++				"ear_cnp_int", "hphr_cnp_int", "hphl_cnp_int";
++
++			cdc-vdda-cp-supply = <&vreg_s4a_2p04>;
++			qcom,cdc-vdda-cp-voltage = <1900000 2040000>;
++			qcom,cdc-vdda-cp-current = <50000>;
++			cdc-vdd-pa-supply = <&vreg_s4a_2p04>;
++			qcom,cdc-vdd-pa-voltage = <2040000 2040000>;
++			qcom,cdc-vdd-pa-current = <260000>;
++			cdc-vdd-mic-bias-supply = <&vreg_l7b_3p125>;
++			qcom,cdc-vdd-mic-bias-voltage = <3088000 3100000>;
++			qcom,cdc-vdd-mic-bias-current = <5000>;
++
++			qcom,cdc-static-supplies = "cdc-vdda-cp", "cdc-vdd-pa";
++			qcom,cdc-on-demand-supplies = "cdc-vdd-mic-bias";
++			qcom,cdc-mclk-clk-rate = <9600000>;
++
++			/* MSM digital codec block (LPASS INT0 I2S side);
++			 * base address is consumed by the platform child. */
++			msm_dig_codec: msm-dig-codec {
++				compatible = "qcom,msm-digital-codec";
++				reg = <0x62ec0000 0x0>;
++				#sound-dai-cells = <1>;
++			};
++		};
+ 	};
+ };
+ 
+@@ -567,29 +721,13 @@
   * in-tree driver), irq TLMM 125.
   */
  &i2c9 {
@@ -110,7 +315,79 @@
  };
  
  /* PMIC ARB i2c (stock aliases i2c0 = i2c@a88000) */
-@@ -681,8 +713,22 @@
+@@ -617,58 +755,22 @@
+ };
+ 
+ /*
+- * SmartPA: TI/CDXX TFA9874 on stock i2c@a80000 (= &i2c8, qupv3 SE8),
+- * 8-bit write address 0x34 (7-bit 0x1a), reset on TLMM 67 (stock
+- * smartpa@34 reset-gpio = <&tlmm 0x43 0>).
++ * SmartPA + SAR sensor bus: the stock i2c@a80000 (qupv3 SE8, TLMM 65/66)
++ * cannot be used on mainline -- the GENI block reports FIFO disabled and
++ * the GPI-DMA path aborts every transfer (MSM_GPI_TCE_UNEXP_ERR), same
++ * failure mode as the touch bus (see i2c_touch). Bit-bang it instead.
+  *
+- * TODO(audio): stock binding is CAF "audio,smartpa" (smartpa_i2c sidecar);
+- * closest in-tree driver is sound/soc/codecs/tfa9879.c (nxp,tfa9879), which
+- * does NOT check the chip ID at probe and only pokes the system registers,
+- * so it very likely drives TFA9874 as-is -- verify SYSTEM_STATUS reads on
+- * device and the hw_params clock setup (TFA9874 needs a different clock
+- * word than TFA9879; worst case a small "nxp,tfa9874" variant quirk).
+- * The PA takes an ANALOG input from the WCD9341 LINEOUT1/2 pins; it hangs
+- * off the SLIM playback DAI link purely so DAPM powers it with the stream
+- * (same trick as at91-nattis). Userspace DSP config (NXP .sec files) is
+- * out of scope for bring-up.
+- */
+-&i2c8 {
+-	status = "okay";
+-	clock-frequency = <400000>;
+-
+-	tfa9874: speaker-amp@1a {
+-		compatible = "nxp,tfa9879";
+-		reg = <0x1a>;
+-		reset-gpios = <&tlmm 67 GPIO_ACTIVE_HIGH>;
+-		#sound-dai-cells = <0>;
+-	};
+-};
+-
+-/*
+- * SX9310 capacitive proximity / "sar" sensor: stock semtech@28 on the
+- * i2c@a80000 SE (Wrap1 S0 = &i2c8). In-tree driver drivers/iio/proximity/
+- * sx9310.c binds "semtech,sx9310" and exposes an IIO channel (userspace
+- * handles pocket-detection / proximity policy; no mainline consumer).
+- * Stock rails: vdd = pm660l_l3 (2.8 V), vendor-only "vdd1" = pm660_l13
+- * (1.8 V); the mainline driver models a single "vdd" supply, the l13 rail
+- * is left unmodeled (LDO, off at cold boot - TODO if probe needs it).
+- * IRQ: TLMM 116, edge falling, pull-up (stock sarsensor_int_* states).
++ * SmartPA: TFA9874 at 8-bit 0x34 (7-bit 0x1a), reset on TLMM 67
++ * (stock smartpa@34 reset-gpio = <&tlmm 0x43 0>), held released by a
++ * gpio-hog at boot. The in-tree tfa9879 driver binds, but it is NOT a
++ * TFA9874 driver (no chip-ID check, wrong register map); it is kept only
++ * to claim the device until the NXP tfa98xx driver is ported. Real init
++ * needs /vendor/firmware/tfa98xx.cnt from the stock vendor partition.
++ *
++ * SX9310 SAR: stock semtech@28, vdd = pm660l_l3, IRQ TLMM 116.
+  */
+ &i2c8 {
+-	status = "okay";
+-	clock-frequency = <400000>;
+-
+-	proximity@28 {
+-		compatible = "semtech,sx9310";
+-		reg = <0x28>;
+-
+-		interrupts-extended = <&tlmm 116 IRQ_TYPE_EDGE_FALLING>;
+-
+-		pinctrl-names = "default";
+-		pinctrl-0 = <&sx9310_default>;
+-
+-		vdd-supply = <&vreg_l3b_3p0>;
+-	};
++	status = "disabled";
+ };
+ 
+ /*
+@@ -681,8 +783,22 @@
  	vdd-1.8-xo-supply = <&vreg_l9a_1p8>;
  	vdd-1.3-rfa-supply = <&vreg_l6a_1p3>;
  	vdd-3.3-ch0-supply = <&vreg_l19a_3p3>;
@@ -133,7 +410,7 @@
  };
  
  &uart6 {
-@@ -696,6 +742,29 @@
+@@ -696,6 +812,29 @@
  		vddrf-supply = <&vreg_l6a_1p3>;
  		vddch0-supply = <&vreg_l19a_3p3>;
  		max-speed = <3200000>;
@@ -163,7 +440,7 @@
  	};
  };
  
-@@ -774,11 +843,25 @@
+@@ -774,11 +913,25 @@
  	status = "okay";
  };
  
@@ -193,7 +470,7 @@
  	status = "okay";
  };
  
-@@ -938,7 +1021,12 @@
+@@ -938,7 +1091,20 @@
  	 * qcom,gpio-connect = <&tlmm 80>), claimed as an interrupt below;
  	 * keeping the old pyxis "<80 5>" range would fail the pin request
  	 * (audio gap closed 2026-10-08, AUDIO_ROUTE_B risk R5 retired). */
@@ -204,10 +481,18 @@
 +	 * direction sweep never touches the page. Must stay in sync with
 +	 * artifacts/bootimg/MARK27_RECIPE.md. */
 +	gpio-reserved-ranges = <0 4>, <81 4>;
++
++	/* SEC MI2S MCLK (TFA9874 reference clock), stock sec_mi2s_mclk_active */
++	sec_mi2s_mclk_active: sec-mi2s-mclk-active {
++		pins = "gpio79";
++		function = "sec_mi2s";
++		drive-strength = <8>;
++		bias-disable;
++	};
  
  	/* GPIOs for display panel (TE 10 / reset 75, same as pyxis) */
  	panel_default: panel-default-state {
-@@ -1006,6 +1094,15 @@
+@@ -1006,6 +1172,24 @@
  		};
  	};
  
@@ -220,10 +505,19 @@
 +		bias-disable;
 +	};
 +
++	/* bit-banged I2C on the qup8 pair (TLMM 65/66), see i2c_smartpa */
++	qup_i2c8_gpio: qup-i2c8-gpio-state {
++		pins = "gpio65", "gpio66";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++
  	/* MicroSD card-detect (stock: TLMM 96) */
  	sdcard_default: sdc2-cd {
  		pins = "gpio96";
-@@ -1070,7 +1167,7 @@
+@@ -1070,14 +1254,20 @@
  &mss_pil {
  	status = "okay";
  	firmware-name = "qcom/sdm710/m1852/mba.mbn",
@@ -232,16 +526,100 @@
  };
  
  &ipa {
-@@ -1081,7 +1178,7 @@
+ 	status = "okay";
+ 	qcom,gsi-loader = "self";
+ 	memory-region = <&ipa_fw_mem>;
+-	firmware-name = "qcom/sdm710/m1852/ipa_fws.mbn";
++	/*
++	 * Stock ships the GSI firmware as split MBN fragments (ipa_fws.mdt +
++	 * .b00..b04), and request_firmware() needs the .mdt name so the loader
++	 * can resolve the pieces.  Naming a packed .mbn here just makes probe
++	 * fail with -ENOENT.
++	 */
++	firmware-name = "qcom/sdm710/m1852/ipa_fws.mdt";
  };
  
  &gpu {
--	status = "okay";
-+	status = "disabled";
+@@ -1085,7 +1275,12 @@
  };
  
  &gpu_zap_shader {
-@@ -1476,3 +1573,21 @@
+-	firmware-name = "qcom/sdm710/m1852/a615_zap.mbn";
++	/*
++	 * a615_zap ships as a split MBN (mdt + b00..b02) on the vendor
++	 * partition, and qcom_mdt_load() resolves the fragments from the
++	 * basename, so the property must name the .mdt, not a packed .mbn.
++	 */
++	firmware-name = "qcom/sdm710/m1852/a615_zap.mdt";
+ };
+ 
+ &venus {
+@@ -1114,15 +1309,16 @@
+ /* LPASS BAM that feeds the SLIM NGD (stock slimbus_bam_physical) */
+ &soc {
+ 	slimbam: dma-controller@62d84000 {
+-		compatible = "qcom,bam-v1.7.0";
++		compatible = "qcom,bam-v1.7.4", "qcom,bam-v1.7.0";
+ 		reg = <0 0x62d84000 0 0x2a000>;
++		num-channels = <23>;
+ 		interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+ 		#dma-cells = <1>;
+ 		qcom,controlled-remotely;
+ 		qcom,ee = <1>;
+-		/* TODO(audio): verify bam hw version (v1.7.0 vs v1.7.4) and
+-		 * SMMU stream ids; stock slim iommu-cb lists sids
+-		 * 0x1826/0x182d/0x182e/0x1830 on apps_smmu. */
++		qcom,num-ees = <4>;
++		/* TODO(audio): verify SMMU stream ids; stock slim iommu-cb
++		 * lists sids 0x1826/0x182d/0x182e/0x1830 on apps_smmu. */
+ 		iommus = <&apps_smmu 0x182d 0x0>;
+ 		status = "okay";
+ 	};
+@@ -1180,9 +1376,9 @@
+ 				interrupt-controller;
+ 				#interrupt-cells = <1>;
+ 
+-				/* LPI GPIO 29 (stock lpi_cdc_reset_active,
+-				 * held high when out of reset -> ACTIVE_LOW) */
+-				reset-gpios = <&lpi_tlmm 29 GPIO_ACTIVE_LOW>;
++				/* LPI GPIO 29 (stock lpi_cdc_reset_active:
++				 * SYS_RST_N active-low, high = out of reset). */
++				reset-gpios = <&lpi_tlmm 29 GPIO_ACTIVE_HIGH>;
+ 				slim-ifc-dev = <&wcd9341_ifd>;
+ 
+ 				#sound-dai-cells = <1>;
+@@ -1223,14 +1419,24 @@
+ };
+ 
+ &q6afedai {
+-	/* SLIMBUS_0_RX (2) / SLIMBUS_0_TX (3); if the backend index
+-	 * changes (see TODO on the dai-link), update reg accordingly. */
+-	dai@2 {
+-		reg = <SLIMBUS_0_RX>;
++	dai@89 {
++		reg = <LPI_MI2S_RX_0>;
++		qcom,sd-lines = <0 1>;
+ 	};
+ 
+-	dai@3 {
+-		reg = <SLIMBUS_0_TX>;
++	dai@8b {
++		reg = <LPI_MI2S_RX_1>;
++		qcom,sd-lines = <1>;
++	};
++
++	dai@12 {
++		reg = <SECONDARY_MI2S_RX>;
++		qcom,sd-lines = <1>;
++	};
++
++	dai@90 {
++		reg = <LPI_MI2S_TX_3>;
++		qcom,sd-lines = <0 1>;
+ 	};
+ };
+ 
+@@ -1476,3 +1682,21 @@
  		sarsensor_int_suspend = "/dtbo-dummy";
  	};
  };
