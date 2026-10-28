@@ -46,6 +46,14 @@ mainline 侧已具备的条件：
   `hexagonrpcd_fw_dir=/usr/share/qcom/sdm670/Google/sargo` 与
   `81-libssc-*.rules`。`hexagonrpcd` 在 Alpine/pmOS 仓库有包（sargo 直接依赖）；
   `libssc` 若仓库里没有现成包，先用我们的 `ssc-qrtr.py` 验证链路，再考虑打包。
+- sargo firmware 包的做法（`firmware-google-sargo/APKBUILD` 可查）：
+  - 用 `sscregistrygen -p OEM -s 336 <vendor>/etc/sensors/config <out>` 从 vendor 的
+    传感器 JSON 生成注册表；
+  - 装到 `<hexagonrpcd_fw_dir>/sensors/registry`（fw_dir 是 hexagonrpcd 的服务根；
+    DSP 请求的 registry 就按这个布局提供，确切路径映射上机后用 hexagonrpcd 日志确认）。
+  - X8 的 stock `/persist`（mmcblk0p45）里已有 Android 生成的 registry（4.9 路线
+    只读挂载即让 11 个传感器就绪）——优先直接把它 bind/链接成
+    `<fw_dir>/sensors/registry`，省掉 sscregistrygen；不行再从 vendor JSON 生成。
 
 仍需解决（按顺序）：
 
@@ -72,7 +80,9 @@ mainline 侧已具备的条件：
   python3 ssc-qrtr.py --accel --rate 10 --run 10
   python3 ssc-qrtr.py --node N --port P ...  # 跳过 NS，直连
   ```
-  未上机验证；先在设备上 `--suid registry`（最小风险，只读）。
+  **主机侧自测已通过**（2026-10-29，QRTR loopback + `tools/ssc-qrtr-mock.py`）：
+  传输、QMI 帧、protobuf 编解码、SUID 应答解析均正常；只剩真实 ADSP 行为未验证。
+  上机先跑 `--suid registry`（最小风险，只读）。
 - `tools/sns-proto-extract.py`：从 vendor libssc.so 提 protobuf schema（已有）。
 
 ## 4. 上机顺序（恢复设备后）

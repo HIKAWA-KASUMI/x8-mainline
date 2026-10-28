@@ -441,9 +441,9 @@ def main():
     node = None
     port = None
     if "--node" in args:
-        node = int(args[args.index("--node") + 1])
+        node = int(args[args.index("--node") + 1], 0)
     if "--port" in args:
-        port = int(args[args.index("--port") + 1])
+        port = int(args[args.index("--port") + 1], 0)
 
     if "--list" in args or "--suid" in args or "--accel" in args or "--stream" in args:
         try:
