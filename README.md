@@ -22,7 +22,7 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
 | 电池 / 充电（源码就绪） | **待刷验证** | `boot.power-2.img` 已含 `qcom_fg`+`qcom_smbx`+`qcom_spmi_rradc` |
 
-以下仍未打通，原因见文末「未完成」：音频（ADSP）、
+以下仍未打通，原因见文末「未完成」：
 **系统睡眠（s2idle 会变砖）**、数据/通话（QMI WDS/Voice 服务已枚举，
 用户态未接）。
 
@@ -88,7 +88,7 @@ $ ping -c2 1.1.1.1
 - `docs/MODEM_SIM_2026-10-27.md` — modem 自启、SIM/LTE、短信接收与解码
 - `docs/GPU_ADRENO_615_2026-10-27.md` — GPU 打通、长跑验收、debugfs 陷阱
 - `docs/GPU_STATE_DUMP_CRASH_OFFLINE_2026-10-28.md` — debugfs gpu 转储崩溃离线分析、guard 补丁与实测
-- `docs/TFA_SPEAKER_2026-10-29.md` — TFA9874 扬声器：真容器、amixer oops 修复、SEC MI2S 链路与当前卡点
+- `docs/TFA_SPEAKER_2026-10-29.md` — TFA9874 扬声器：真容器、amixer oops 修复、SEC MI2S 链路、keeper 超时根因（已出声）
 
 ---
 
@@ -465,7 +465,7 @@ docs/               WiFi 完整攻关档案（51 节）
 
 | 子系统 | 状态 | 已确认的事实 |
 |---|---|---|
-| 音频（ADSP） | ⚠️ 部分可用 | 听筒（PM660L PDM）已出声；扬声器 TFA9874：真容器 `mono.cnt`、驱动修复、DSP init、SEC MI2S 端口全部打通，但功放仍收不到音频参考时钟（AREF/CLKS=0），见 `docs/TFA_SPEAKER_2026-10-29.md` |
+| 音频（ADSP） | **可用** | 听筒（PM660L PDM）与扬声器（TFA9874，SEC MI2S）均已出声且无杂音；关键是 LPI 引脚 keeper 必须常驻（旧版 10 分钟超时会静音），见 `docs/TFA_SPEAKER_2026-10-29.md`、`modules/lpi-keeper/` |
 | 数据连接 / 通话 | ❌ 用户态未接 | IPA/rmnet 驱动已就绪；QMI WDS/Voice 服务已枚举 |
 | 电池 / 充电 | ❌ 未验证 | DTS 已挂 FG 与 SMB1355，未做电源子系统实测 |
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |

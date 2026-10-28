@@ -1,10 +1,22 @@
 # TFA9874 扬声器 bring-up（SEC MI2S）2026-10-29
 
-## 现状
+## 现状（2026-10-29 深夜：已出声）
 
-功放容器、驱动、DSP 初始化、SEC MI2S 端口全部跑通且稳定（不再 900e 崩溃），
-但功放状态寄存器仍显示 **AREF/CLKS=0、PLL 未锁**（收不到音频参考时钟），
-扬声器保持静音。听筒（PM660L PDM）路径不受影响。
+**扬声器已正常工作**：`aplay -D hw:0,1 music.wav` 实测出声，用户确认
+无杂音。整条链路（真容器 + 驱动修复 + DSP init + SEC MI2S + LPI 引脚）
+全部打通。
+
+真正的卡点是 **LPI 引脚 keeper 的 10 分钟定时器到期**：旧 keeper
+（`x8-lpi-fast5.ko`，`duration_ms=600000`）跑满 10 分钟后停止写引脚，
+ADSP 在端口启动时把 gpio8-11 重新停车（写回 `0x44`/func1），
+功放收不到 BCK/WS → AREF/CLKS=0 → 静音。手动重新加载永久版 keeper
+（`x8-lpi-fast7.ko`，不设 duration）后立即出声。
+
+另一个关键细节：**LPASS 空闲时 LPI TLMM 寄存器写不进去**
+（cfg 读回 0/1，keeper 的写入被丢弃）；只有播放期间 LPASS 激活后
+写入才生效。因此 keeper 必须在每次播放时都处于运行状态——
+这也解释了为什么之前"keeper 跑过但仍静音"：它在播放时已经超时停了
+（或写引脚时 LPASS 还没激活）。
 
 ## 已验证事实
 
@@ -57,7 +69,7 @@ control 锁 → 之后所有 `amixer` 调用全部挂死（表现为 SSH 命令�
   `LPASS_CLK_ID_MCLK_2  enable=1 rate=9600000 consumer=sound mclk2`。
 - 两种方式都未能让功放看到时钟。
 
-### 5. 功放寄存器实测（播放中，`/dev/i2c-1` addr 0x34）
+### 5. 功放寄存器实测（**静音期间**，`/dev/i2c-1` addr 0x34）
 
 ```
 0x00=0x0018  SYS_CONTROL0: PWDN=0, AMPE=1, DCA=1
@@ -75,14 +87,21 @@ control 锁 → 之后所有 `amixer` 调用全部挂死（表现为 SSH 命令�
 `REFCKSEL==0` 时置 SBSL=1 进操作模式），所以 PLL 不锁本身不算异常；
 但 AREF=0 说明 **I2S 的 BCK/WS 没有到达功放**（或 MCLK 仍缺失）。
 
-### 6. LPI 引脚与 keeper
+### 6. LPI 引脚与 keeper（最终修复）
 
-- TFA 相关 LPI 引脚由 `x8-lpi-fast5.ko`（2ms 周期）保持：
-  gpio8=x8-lpi-fast5 中 func3 ds8 out、gpio9 func3 ds8 out、
-  gpio10 func4 ds8 out、gpio11 func2 ds8 out。
-- ADSP 会周期性把 LPI pin 写回 `0x44`（func1、OE=0），keeper 2ms 内抢回；
-  dmesg 可见 `x8-lpi-fast5: gpio8 was=00000044 want=000002cc at ...`。
+- TFA 相关 LPI 引脚由 `x8-lpi-fast7.ko`（2ms 周期、**永久运行**）保持：
+  gpio8 func3 ds8 out（BCK）、gpio9 func3 ds8 out（WS）、
+  gpio10 func4 ds8 out（SD0）、gpio11 func2 ds8 out（SD1），
+  以及 PDM 引脚 18/19/20/21/23/25。
+- 旧 keeper `x8-lpi-fast5.ko` 的 `duration_ms=600000`（10 分钟）到期即停，
+  ADSP 端口启动时把引脚重新停车（CFG 被写成 `0x44`/func1/输入），
+  功放从此收不到 BCK/WS —— 这是长时间静音的真正原因。
+- **LPASS 空闲时 LPI TLMM 写不进去**：cfg 读回 0/1，keeper 写入被丢弃；
+  播放期间 LPASS 激活后写入才生效且能顶住 ADSP 的停车。
 - `pinmux-pins` 确认 gpio79 被 `sound` 以 `sec_mi2s` 占用。
+- fast7 带 debugfs `/sys/kernel/debug/x8-lpi-fast7/state`：每个引脚的
+  want/live CFG、VALUE 采样（trans/high 计数）、被抢次数（parks）。
+  （VALUE 采样对 gpio8/9 读不到翻转，但对判定 ADSP 抢占有用。）
 
 ## 关键文件与工具
 
@@ -96,27 +115,26 @@ control 锁 → 之后所有 `amixer` 调用全部挂死（表现为 SSH 命令�
 - 寄存器工具：`tools/tfareg.c`（8 个寄存器）/ `tools/tfareg2.c`（39 个寄存器），
   raw syscall 静态 aarch64，读 `/dev/i2c-1` 0x34。
 - 容器：stock `/vendor/firmware/mono.cnt` → `/lib/firmware/tfa98xx.cnt`。
+- keeper：`work/ksrc/x8-lpi-fast7/`（源码），设备
+  `/home/user/audmod/x8-lpi-fast7.ko`（258392B）；`load.sh` 已内置加载，
+  另有 `/etc/local.d/15-x8-audio.start` 开机自动跑 load.sh + 设路由。
 
 ## 复现步骤
 
 ```
-# 刷 boot.tfa-sec3.img 后
-sudo sh /home/user/audmod/load.sh
-sudo insmod /home/user/audmod/x8-lpi-fast5.ko
+# 刷 boot.tfa-sec3.img；音频栈已开机自启（/etc/local.d/15-x8-audio.start）
+# 手动方式：
+sudo sh /home/user/audmod/load.sh        # 内含 insmod x8-lpi-fast7.ko
 amixer -c0 cset name="SEC_MI2S_RX Audio Mixer MultiMedia2" 1
 aplay -D hw:0,1 /home/user/music.wav
-# 播放中读功放状态
-sudo /home/user/tfareg
-sudo cat /sys/kernel/debug/tfa9874-34/dsp-state
+sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
 ```
 
-## 下一步方向
+## 剩余可做项
 
-1. 确认 BCK/WS/MCLK 是否真的到功放引脚：给 keeper 加 debugfs 实时读
-   LPI TLMM 状态（播放时 ADSP 抢占情况）；用示波器最直接。
-2. 试 SD0（gpio10）数据线变体（stock rx-lines=0x02 指向 SD1，但需排除）。
-3. 试 gpio19 = lpi_mclk0（LPI i2s1 的 MCLK 输出；与 PDM sync 冲突，需分时）。
-4. 核对 gpio79 的 MCLK 源：MCLK_2（AFE 外部时钟）vs SEC 块内部 MCLK 分频，
-   stock 机器驱动无 ext-mclk 属性、靠端口 start 的默认时钟计划。
-5. 若信号确认存在，检查容器 SetHWConfig 的音频接口模式（I2S vs TDM/PDM，
-   0x20-0x29 TDM_CONFIG 非零）。
+1. 播放时读功放 0x10/0x11，确认 AREF/CLKS/PLL 位（出声后应全为 1）——
+   留待下次用户在场时验证（避免无人时出声）。
+2. keeper 依赖 LPASS 激活的写入；若 ADSP 在端口 start 后立即抢引脚，
+   2ms 恢复是否造成起始爆音，需听感确认（目前无杂音）。
+3. 听筒与扬声器同时出声的混音路由（现在只自动设了 SEC MI2S 扬声器）。
+4. 录音（PDM TX）仍全零，未处理。
