@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/msm/msm_gem.h
++++ b/drivers/gpu/drm/msm/msm_gem.h
+@@ -209,6 +209,8 @@
+ 	 */
+ 	uint8_t vmap_count;
+ 
++	bool dma_mapped;
++
+ 	/**
+ 	 * Node in list of all objects (mainly for debugfs, protected by
+ 	 * priv->obj_lock

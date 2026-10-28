@@ -1,0 +1,80 @@
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -9,6 +9,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/shmem_fs.h>
+ #include <linux/dma-buf.h>
++#include <linux/dma-direct.h>
+ 
+ #include <drm/drm_dumb_buffers.h>
+ #include <drm/drm_prime.h>
+@@ -127,18 +128,67 @@
+  * Let this be a cautionary tail of abstraction gone wrong.
+  */
+ 
+-static void sync_for_device(struct msm_gem_object *msm_obj)
++static bool sg_dma_range_valid(struct msm_gem_object *msm_obj,
++			       struct scatterlist *sg, unsigned int i)
+ {
+ 	struct device *dev = msm_obj->base.dev->dev;
++	dma_addr_t dma_addr = sg_dma_address(sg);
++	size_t len = sg_dma_len(sg);
++	phys_addr_t paddr;
++	bool ok;
++
++	if (!len)
++		return true;
++
++	paddr = dma_to_phys(dev, dma_addr);
++	ok = virt_addr_valid(phys_to_virt(paddr)) &&
++	     virt_addr_valid(phys_to_virt(paddr + len - 1));
++	if (!ok)
++		DRM_DEV_ERROR(dev,
++			"invalid dma sg[%u]: dma=%pad phys=%pa len=%zu flags=0x%x\n",
++			i, &dma_addr, &paddr, len, msm_obj->flags);
+ 
+-	dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
++	return ok;
++}
++
++static int sync_for_device(struct msm_gem_object *msm_obj)
++{
++	struct device *dev = msm_obj->base.dev->dev;
++	int ret;
++
++	ret = dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
++	if (ret) {
++		DRM_DEV_ERROR(dev, "dma_map_sgtable failed: %d\n", ret);
++		return ret;
++	}
++
++	msm_obj->dma_mapped = true;
++	return 0;
+ }
+ 
+ static void sync_for_cpu(struct msm_gem_object *msm_obj)
+ {
+ 	struct device *dev = msm_obj->base.dev->dev;
++	struct scatterlist *sg;
++	unsigned int i;
++
++	if (!msm_obj->dma_mapped)
++		return;
++
++	if (!device_iommu_mapped(dev)) {
++		for_each_sg(msm_obj->sgt->sgl, sg, msm_obj->sgt->orig_nents, i)
++			if (!sg_dma_range_valid(msm_obj, sg, i))
++				break;
++
++		if (i != msm_obj->sgt->orig_nents) {
++			DRM_DEV_ERROR(dev, "skipping dma unmap of invalid sgt\n");
++			msm_obj->dma_mapped = false;
++			return;
++		}
++	}
+ 
+ 	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
++	msm_obj->dma_mapped = false;
+ }
+ 
+ static void update_lru_active(struct drm_gem_object *obj)
