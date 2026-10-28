@@ -20,7 +20,7 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | **SIM + LTE + 短信接收** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM）；`x8-sms` 收信 + UCS2 中文解码（5 类路由全 `uim`） |
 | **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪）。debugfs `gpu` 转储在恢复失败态会崩 → 已加 `kernel/patches/21/22`（msm_gem dma-sgt 校验，最坏降级为跳过 unmap+报错），归档镜像 `release/boot.gpu-guard.img` |
 | IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
-| 电池 / 充电（源码就绪） | **待刷验证** | `boot.power-2.img` 已含 `qcom_fg`+`qcom_smbx`+`qcom_spmi_rradc` |
+| 电池 / 充电 | **基础可用** | 插拔检测/充电（SDP 470mA）/放电（-380mA）/FG 电压电流温度实测正常；容量模型未校准、SMB1355 快充未启用、UPower 未接，见 `docs/BATTERY_VERIFY_2026-10-29.md` |
 
 以下仍未打通，原因见文末「未完成」：
 **系统睡眠（s2idle 会变砖）**、数据/通话（QMI WDS/Voice 服务已枚举，
@@ -86,6 +86,7 @@ $ ping -c2 1.1.1.1
 - `docs/BUILD_FORM_UNCHANGED.md` — 内建配置的不变量清单
 - `docs/POWER_SCREEN_2026-10-27.md` — 电源键 + 息屏，含 s2idle 失败记录
 - `docs/MODEM_SIM_2026-10-27.md` — modem 自启、SIM/LTE、短信接收与解码
+- `docs/BATTERY_VERIFY_2026-10-29.md` — 电池/充电实测：插拔、充放电电流、FG 容量模型问题
 - `docs/GPU_ADRENO_615_2026-10-27.md` — GPU 打通、长跑验收、debugfs 陷阱
 - `docs/GPU_STATE_DUMP_CRASH_OFFLINE_2026-10-28.md` — debugfs gpu 转储崩溃离线分析、guard 补丁与实测
 - `docs/TFA_SPEAKER_2026-10-29.md` — TFA9874 扬声器：真容器、amixer oops 修复、SEC MI2S 链路、keeper 超时根因（已出声）
@@ -467,7 +468,7 @@ docs/               WiFi 完整攻关档案（51 节）
 |---|---|---|
 | 音频（ADSP） | **扬声器可用** | 扬声器（TFA9874，SEC MI2S）已出声且无杂音（用户实测）；听筒（PM660L PDM）此前已出声，但音质/杂音未验证。关键是 LPI 引脚 keeper 必须常驻（旧版 10 分钟超时会静音），见 `docs/TFA_SPEAKER_2026-10-29.md`、`modules/lpi-keeper/` |
 | 数据连接 / 通话 | ❌ 用户态未接 | IPA/rmnet 驱动已就绪；QMI WDS/Voice 服务已枚举 |
-| 电池 / 充电 | ❌ 未验证 | DTS 已挂 FG 与 SMB1355，未做电源子系统实测 |
+| 电池 / 充电 | ⚠️ 基础可用 | 插拔/充放电/FG 实测通过；容量模型未校准（3050mAh 初始猜测），SMB1355 并联快充未接 |
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
 | Venus 视频 | ❌ 未验证 | DTS 已 `okay`，未做 v4l2 回环 |
 | 传感器 / GPS / 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
