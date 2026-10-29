@@ -409,10 +409,22 @@ PM660L 录音路线到此为止（保留代码不删，仅记录为不可用）�
 - 环回声学测试（扬声器 1kHz + 麦克风采集）结束约 5–10 分钟后，设备**自重启**
   （用户远程确认非手动操作；设备无 RTC，时钟停在 1970，无法精确对时）。
 - 当前 boot 干净：无 panic/oops、pstore 为空、声卡开机自动恢复。
-- 判断：ADSP fatal 在本 boot 上表现为整机复位（与 GPS 会话中 **modem**
-  fatal → 900e 挂起不同）；当时 PMIC PON 看门狗未武装
-  （`/dev/watchdog1` 存在、nowayout=0、无喂狗进程），复位机制来自
-  SoC/PMIC 硬件路径，不是 WDT。
+- **PON 寄存器实测**（读法：临时模块 `x8_pon_reason.ko` 经 pon@800 父设备的
+  spmi regmap 读 PM660 GEN2 PON，base 0x800）：
+  - `PON_OFF_REASON`(0x8C7)=0x80：本次走 **POFF 正常序列**，非 FAULT/S3 序列
+  - `POFF_REASON1`(0x8C5)=0x02：**PS_HOLD（MSM/APSS 控制的关机/复位）**
+  - `PON_REASON`(0x8C0)=0x11：本次上电 = Hard Reset(bit0) + USB 插入(bit4)，
+    无电源键位 → 不是用户按键、是硬复位后自动上电
+  - `FAULT_REASON1`(0x8C8)=0x40：UVLO(bit22) 是**历史粘滞位**（此前测试可能
+    触发过真实 UVLO），本次复位未走 fault 序列，不能归因于它
+  - 电池 4.22V / 99% / Good，充电器 Full → **排除电池欠压/PMIC UVLO**
+- 判断：**SoC 侧主动拉低 PS_HOLD 的硬复位**（类似子系统 fatal → SCM 系统
+  复位），不是电池/PMIC 供电不足（唯一不能排除的是 SoC 自身轨道瞬跌，
+  该情形 PMIC 不记 UVLO）。APSS 看门狗 watchdog0 与 PMIC 狗 watchdog1
+  当时均未武装（bootstatus=0、nowayout=0、无喂狗进程），排除看门狗。
+- 复现测试（用户在场 + 先武装 PMIC PON WDT + `x8-wdt-pet 60 &`）时重点看：
+  采集结束后的 teardown 阶段 ADSP/LPASS 是否报错、LPI keeper 是否在
+  重停靠引脚，以及 `/sys/kernel/debug/remoteproc/*/...` 状态。
 - 下次测试前：先按 `research/GPS_LOC_2026-10-29.md` §3 武装 PMIC PON WDT
   （`x8-wdt-pet 60 &`），并保持用户在场。未复现前不要无人值守跑长时间
   播放/采集组合。
