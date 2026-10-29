@@ -138,9 +138,10 @@ mainline 侧已具备的条件：
      `start_pre` 的 `mount --bind /persist/sensors` 源尚未就绪 → 虚拟 FS 的
      `/persist/sensors/registry/registry` 打开 ENOENT。
 - **修复**：
-  - `/etc/fstab` 改用稳定块设备路径（绕开 UUID 冲突）：
-    `/dev/mmcblk0p45 /persist ext4 ro`、`/dev/mmcblk0p14 /vendor ext4 ro`。
+  - `/etc/fstab` 改用唯一 PARTUUID（同时绕开 UUID 冲突与 mmcblk0/1 枚举漂移）：
+    `PARTUUID=a6481b45-… /persist ext4 ro`、`PARTUUID=ca398aed-… /vendor ext4 ro`。
     localmount 在 hexagonrpcd 之前挂好，`start_pre` 的 bind 源就绪。
+    （曾用过 `/dev/mmcblk0p45`，但 eMMC 有时枚举成 mmcblk1，写死节点会挂载失败。）
   - 禁用 `/etc/local.d/40-sensors.start`（→ `.disabled`）并停掉 vendor `adsprpcd`；
     mainline 路线不需要 stock 4.9 的 sensorspd。
   - 固化文件：`rootfs/overlay/fstab`、`rootfs/overlay/init.d-hexagonrpcd`。
@@ -188,3 +189,16 @@ killall adsprpcd 2>/dev/null
   `sns_reg.conf → /vendor/etc/sensors/sns_reg_config`、`socinfo/soc0 → /sys/devices/soc0`。
 - **规则**：**在 vendor config 生效并有人在场可物理恢复之前，不要再使能 proximity /
   ambient_light**。仅启用这两类传感器就可能触发 900e，与“不要重启 ADSP”同级的风险。
+
+## 2026-10-30（续 2）prox/light 结论：vendor config 不是原因
+
+- 接入 `/vendor/etc/sensors/config`（101 个 JSON）与 `socinfo/soc0` 后重试：
+  `ambient_light` 连续 1Hz 使能 **仍然整机重启**（用户在场，未触发 900e）；
+  随后一次正常 `reboot` 被引导器捕获进 900e（上次 ADSP 崩溃的 crashdump 状态残留）。
+- 结论：**proximity / ambient_light 的使能崩溃不是缺 vendor config**，更可能是 ADSP
+  SSC 固件对这两类传感器的驱动/请求不兼容（本机这些 SUID 可能对应实际不存在的
+  STK3x1x，而 proximity 实际是 AP 侧 SX9310）。
+- 对策：**SSC 的 prox/light 永久禁用，不再使能**。proximity 改走 AP 侧 SX9310
+  （DTS 已有节点，IIO 驱动）；ambient_light 视硬件实际型号另行处理。
+- 另：mmcblk 枚举会漂移（mmcblk0↔mmcblk1），fstab 已改 PARTUUID；
+  ADSP 崩溃后下一次重启可能进 900e，属预期，长按电源 15–20s 即可。

@@ -1,2 +1,2 @@
-/dev/mmcblk0p45	/persist	ext4	ro	0 0
-/dev/mmcblk0p14	/vendor		ext4	ro	0 0
+PARTUUID=a6481b45-97f8-9155-8355-e142cc321176	/persist	ext4	ro	0 0
+PARTUUID=ca398aed-5891-672d-3707-0afbb39ac762	/vendor		ext4	ro	0 0
