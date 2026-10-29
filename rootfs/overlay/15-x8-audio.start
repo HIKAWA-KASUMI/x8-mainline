@@ -1,0 +1,23 @@
+#!/bin/sh
+# X8 mainline audio autoload (sdm670 mainline kernel). Replaces manual load.sh.
+exec </dev/null >> /var/log/x8-audio-mainline.log 2>&1
+echo "=== x8-audio-mainline $(date) ==="
+if ! lsmod | grep -q '^snd_soc_sm8250 '; then
+    sh /home/user/audmod/load.sh
+fi
+i=0
+while [ ! -e /dev/snd/controlC0 ] && [ $i -lt 100 ]; do
+    sleep 0.2; i=$((i + 1))
+done
+# default playback routes: FE MultiMedia1/MultiMedia2 -> SEC MI2S -> TFA9874
+for ctl in "SEC_MI2S_RX Audio Mixer MultiMedia1" "SEC_MI2S_RX Audio Mixer MultiMedia2"; do
+    amixer -c0 cset name="$ctl" 1 >/dev/null 2>&1
+done
+lsmod | grep -E '^snd_soc_tfa98xx |^snd_soc_sm8250 |^x8_lpi_fast7 ' >> /var/log/x8-audio-mainline.log
+cat /sys/kernel/debug/x8-lpi-fast7/state >> /var/log/x8-audio-mainline.log 2>&1
+echo "=== done ==="
+
+# default capture route: FE MultiMedia1 -> LPI MI2S TX3 -> internal codec ADC1
+amixer -c0 cset name="MultiMedia1 Mixer LPI_MI2S_TX_3" 1 >/dev/null 2>&1
+amixer -c0 cset name="Digital DEC1 MUX" ADC1 >/dev/null 2>&1
+amixer -c0 cset name="Analog ADC1 Volume" 6 >/dev/null 2>&1
