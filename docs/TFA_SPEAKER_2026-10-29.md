@@ -207,3 +207,18 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
   补丁：tools/patches/q6routing-midstream-remap.patch，已重编 q6routing.ko 部署。
 - 验证：播放中拔耳机自动切外放、插回自动切耳机，均连续出声；开机时耳机已插着也能
   自动走耳机路由。
+
+## 2026-10-30 音频剩余项（归档）
+
+已完成：外放、3.5mm 播放、插拔自动切换（含播放中热切换）、音量键（含长按、
+持久化）、开机自动路由。
+
+未完成：
+- 麦克风：录音全零/无数据；DAPM 里 Analog ADC1/Digital DEC1/CIC1/PDM_TX 不上电，
+  需继续查 LPI MI2S TX3 → digital codec → analog ADC 的跨组件连接。
+- 听筒：未实测；mainline 无 stock 的 EAR PA 音量/开关 kcontrol，只能走
+  Analog RDAC2 MUX + EAR_S DAPM 路径。
+- 耳机线控：MBHC 已上报 KEY_MEDIA/音量，但无用户态处理。
+- 耳机麦克风：插孔能报 Mic Jack，录音路由未做（依赖麦克风问题）。
+- 应用层：无 UCM/PipeWire/混音（多应用同时播放未验证）；外放只有 softvol；
+  耳机 Digital RX 上限 56 为实测爆音点，换耳机需重测。
