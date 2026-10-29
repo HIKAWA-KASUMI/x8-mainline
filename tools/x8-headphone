@@ -1,0 +1,25 @@
+#!/bin/sh
+# x8-headphone on|off - manual 3.5mm switch (MBHC jack detection not wired yet)
+case "$1" in
+on)
+    amixer -c0 cset name="SEC_MI2S_RX Audio Mixer MultiMedia1" 0 >/dev/null 2>&1
+    amixer -c0 cset name="SEC_MI2S_RX Audio Mixer MultiMedia2" 0 >/dev/null 2>&1
+    amixer -c0 cset name="LPI_MI2S_RX_0 Audio Mixer MultiMedia1" 1 >/dev/null 2>&1
+    amixer -c0 cset name="Digital RX1 MIX1 INP1" RX1 >/dev/null 2>&1
+    amixer -c0 cset name="Digital RX2 MIX1 INP1" RX2 >/dev/null 2>&1
+    amixer -c0 cset name="Analog RDAC2 MUX" RX2 >/dev/null 2>&1
+    amixer -c0 cset name="Analog HPHL" Switch >/dev/null 2>&1
+    amixer -c0 cset name="Analog HPHR" Switch >/dev/null 2>&1
+    echo "headphone"
+    ;;
+off)
+    amixer -c0 cset name="LPI_MI2S_RX_0 Audio Mixer MultiMedia1" 0 >/dev/null 2>&1
+    amixer -c0 cset name="SEC_MI2S_RX Audio Mixer MultiMedia1" 1 >/dev/null 2>&1
+    amixer -c0 cset name="SEC_MI2S_RX Audio Mixer MultiMedia2" 1 >/dev/null 2>&1
+    echo "speaker"
+    ;;
+*)
+    echo "usage: $0 on|off" >&2
+    exit 1
+    ;;
+esac

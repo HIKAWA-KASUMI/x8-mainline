@@ -45,11 +45,11 @@ def read_hw():
         with open(STATE_FILE + '.hw') as f:
             return int(f.read().strip())
     except (OSError, ValueError):
-        return 124
+        return 56
 
 
 def write_hw(v):
-    v = max(0, min(124, v))
+    v = max(0, min(56, v))
     for ctl in ('Digital RX1 Digital Volume', 'Digital RX2 Digital Volume'):
         amixer('cset', 'name=' + ctl, str(v))
     try:
@@ -100,7 +100,7 @@ def main():
                 continue
             for off in range(0, len(data) - EVENT_FMT.size + 1, EVENT_FMT.size):
                 _s, _us, etype, code, value = EVENT_FMT.unpack_from(data, off)
-                if etype != EV_KEY or value != 1:
+                if etype != EV_KEY or value not in (1, 2):
                     continue
                 if code == KEY_VOLUMEUP:
                     soft = write_soft(soft + STEP_SOFT)

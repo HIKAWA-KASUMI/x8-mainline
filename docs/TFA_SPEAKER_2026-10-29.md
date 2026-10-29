@@ -169,3 +169,10 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
   `SoftMaster`（每步 16）和耳机 `Digital RX1/RX2 Digital Volume`（每步 4，0-124）。
   开机自启 `/etc/local.d/17-x8-volume.start`；状态存档 `/run/x8-volume.state{,.hw}`。
 - 实测：`SoftMaster` 64/250 下 `aplay -D default` 均正常播放；daemon 运行中。
+
+## 2026-10-30 补丁
+
+- 音量上限：耳机 `Digital RX1/RX2 Digital Volume` 实测 56（14 步×4）以上开始爆音，
+  daemon 上限已钳到 56（初始 56）；长按音量键支持内核重复事件（value=2）。
+- 耳机/外放手动切换：`x8-headphone on|off`（on 关 SEC MI2S 路由、开 LPI_MI2S_RX_0；
+  off 反之）。MBHC 自动插拔检测仍未接线，先用该脚本过渡。
