@@ -227,3 +227,12 @@ killall adsprpcd 2>/dev/null
 - registry = 1 uid；`/persist`、`/vendor` 经 PARTUUID 挂载，hexagonrpcd bind
   registry/config 正常，日志无 registry ENOENT。
 - prox/light 不再测试（SSC 使能崩溃；AP 侧 SX9310 0x28 无 ACK）。
+
+## 应用侧：libssc / ssccli
+
+- Alpine 仓库已有 `libssc 0.1.4`（`apk add libssc`），提供 `liblibssc.so.0` 与
+  `/usr/bin/ssccli`；实测 `ssccli --sensor accelerometer` 正常输出（z≈9.78 m/s²）。
+- `ssccli` 支持的传感器名：proximity / light / accelerometer / magnetometer / compass；
+  其中 proximity/light 仍禁测（SSC 使能会崩 ADSP）。
+- 设备当前无桌面会话（只有 dbus + seatd），暂不需要 D-Bus SensorProxy 桥；
+  后续上 Phosh/Wayland 时可直接用 libssc（或自写 net.hadess.SensorProxy 服务）。
