@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""X8 mainline headphone jack daemon: MBHC jack input device -> route switch."""
+import os, time, errno, struct, fcntl, select
+
+EV_SW = 0x05
+SW_HEADPHONE_INSERT = 0x02
+EVIOCGSW = 0x8008451b
+LOG_PATH = "/var/log/x8-jack.log"
+ROUTE = "/usr/local/sbin/x8-headphone"
+
+logf = open(LOG_PATH, "a", buffering=1)
+
+def log(msg):
+    logf.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+
+def find_jack():
+    base = "/sys/class/input"
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return None
+    for name in sorted(names):
+        if not name.startswith("event"):
+            continue
+        try:
+            with open(os.path.join(base, name, "device/name")) as f:
+                iname = f.read().strip()
+        except OSError:
+            continue
+        if "Headset Jack" in iname:
+            return "/dev/input/" + name
+    return None
+
+def switch(hp):
+    want = "on" if hp else "off"
+    for _ in range(6):
+        if os.system("%s %s >/dev/null 2>&1" % (ROUTE, want)) == 0:
+            log("route -> %s" % ("headphone" if hp else "speaker"))
+            return
+        time.sleep(0.5)
+    log("route %s failed" % want)
+
+def main():
+    log("start")
+    fd = None
+    state = None
+    while True:
+        if fd is None:
+            path = find_jack()
+            if not path:
+                time.sleep(2)
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                buf = bytearray(8)
+                fcntl.ioctl(fd, EVIOCGSW, buf)
+                cur = bool(int.from_bytes(buf, "little") &
+                           (1 << SW_HEADPHONE_INSERT))
+            except OSError as e:
+                log("open/query %s: %s" % (path, e))
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                fd = None
+                time.sleep(2)
+                continue
+            log("jack %s, headphone=%d" % (path, cur))
+            if cur != state:
+                switch(cur)
+                state = cur
+        try:
+            r, _, _ = select.select([fd], [], [], 5)
+        except OSError:
+            r = []
+        if not r:
+            continue
+        try:
+            data = os.read(fd, 24 * 64)
+        except OSError as e:
+            if e.errno == errno.EAGAIN:
+                continue
+            log("read: %s, rescan" % e)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+            time.sleep(1)
+            continue
+        for off in range(0, len(data) - 23, 24):
+            _s, _us, etype, code, value = struct.unpack_from("llHHi", data, off)
+            if etype == EV_SW and code == SW_HEADPHONE_INSERT:
+                hp = bool(value)
+                log("SW_HEADPHONE_INSERT=%d" % value)
+                if hp != state:
+                    switch(hp)
+                    state = hp
+
+main()

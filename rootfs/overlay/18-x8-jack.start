@@ -1,0 +1,5 @@
+#!/bin/sh
+# X8 headphone jack auto-switch daemon (MBHC evdev -> route switch)
+if ! pgrep -f '^python3 /usr/local/sbin/x8-jackd$' >/dev/null 2>&1; then
+    setsid /usr/local/sbin/x8-jackd >/dev/null 2>&1 </dev/null &
+fi
