@@ -218,3 +218,12 @@ killall adsprpcd 2>/dev/null
   很可能未贴片，或需要 stock 私有驱动里的额外使能（stock 源码未包含
   CONFIG_INPUT_SX9310 的驱动文件）。**proximity 暂无可用路径**。
 - 已回滚 sx_common.c 的 50ms 实验延时（恢复 upstream 1ms）。
+
+## 2026-10-30 最终回归（900e 恢复 + PARTUUID 修复后）
+
+- `ssc-qrtr.py` 已安装到 `/usr/local/bin/ssc-qrtr.py`。
+- 全部 7 个可用传感器复测通过：accel（z≈9.78）、gyro（静态≈0）、mag（未校准）、
+  sensor_temperature（≈32.7°C）、device_orient（-1）、hall（0）、pedometer（config 0）。
+- registry = 1 uid；`/persist`、`/vendor` 经 PARTUUID 挂载，hexagonrpcd bind
+  registry/config 正常，日志无 registry ENOENT。
+- prox/light 不再测试（SSC 使能崩溃；AP 侧 SX9310 0x28 无 ACK）。

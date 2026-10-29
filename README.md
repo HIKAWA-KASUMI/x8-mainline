@@ -301,6 +301,7 @@ sudo install -m 755 rootfs/overlay/init.d-x8-screenctl /etc/init.d/x8-screenctl
 sudo install -m 755 rootfs/overlay/x8-screenctl    /usr/local/bin/x8-screenctl
 sudo install -m 644 rootfs/overlay/fstab           /etc/fstab
 sudo install -m 755 rootfs/overlay/init.d-hexagonrpcd /etc/init.d/hexagonrpcd
+sudo install -m 755 tools/ssc-qrtr.py              /usr/local/bin/ssc-qrtr.py
 sudo rc-update add rmtfs default
 sudo rc-update add x8wifi default
 sudo rc-update add bluetooth default
