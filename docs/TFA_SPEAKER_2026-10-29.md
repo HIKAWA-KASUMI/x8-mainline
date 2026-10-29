@@ -194,3 +194,16 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
 - 音量键优化：步进 SoftMaster 8 / Digital RX 2；长按连发由 daemon 实现（RESIN 无
   EV_REP），0.4s 后每 0.1s 一步；音量状态持久化到 /var/lib/x8-volume（重启保留）；
   修复输入设备消失时 select 空转。
+
+## 2026-10-30 插拔热切换修复
+
+- 现象：播放中插拔耳机，jackd 切换了 mixer、AFE 端口也启动，但无声（两边都静音）。
+- 根因：q6routing 只在 FE 流打开时发一次 ADM matrix map
+  （`q6routing_stream_open()`），中途改 mixer 只更新 `session->port_id`，
+  不重新映射 → DSP 仍指向旧后端。
+- 修复：`msm_routing_put_audio_mixer()` 在 `session->fedai_id != -1`（流已打开）时，
+  关闭旧 COPP、按新 port_id 重开 COPP 并重发 `q6adm_matrix_map()`；
+  `q6routing_stream_open()` 补充保存 `session->perf_mode`。
+  补丁：tools/patches/q6routing-midstream-remap.patch，已重编 q6routing.ko 部署。
+- 验证：播放中拔耳机自动切外放、插回自动切耳机，均连续出声；开机时耳机已插着也能
+  自动走耳机路由。

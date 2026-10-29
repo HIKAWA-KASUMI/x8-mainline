@@ -1,0 +1,74 @@
+--- a/sound/soc/qcom/qdsp6/q6routing.c
++++ b/sound/soc/qcom/qdsp6/q6routing.c
+@@ -416,6 +416,7 @@
+ 	session->sample_rate = pdata->sample_rate;
+ 	session->channels = pdata->channels;
+ 	session->bits_per_sample = pdata->bits_per_sample;
++	session->perf_mode = perf_mode;
+ 
+ 	dev_err(routing_data->dev, "X8DBG routing_open fe=%d stream=%d port=%d path=%d rate=%u ch=%u bits=%u\n",
+ 		fedai_id, stream_id, session->port_id, session->path_type,
+@@ -518,6 +519,50 @@
+ 	return 0;
+ }
+ 
++/*
++ * Re-send the ADM matrix map for an already open frontend stream after its
++ * backend port changed. The map is otherwise only sent once from
++ * q6routing_stream_open(), so without this a mid-stream route switch (e.g.
++ * headphone jack plug/unplug) leaves the DSP talking to the old port.
++ */
++static void routing_remap_active_stream(struct session_data *session)
++{
++	struct route_payload payload;
++	struct q6copp *copp;
++	int idx, num_copps = 0;
++	int stream_id = session - routing_data->sessions + 1;
++
++	for_each_set_bit(idx, &session->copp_map, MAX_COPPS_PER_PORT) {
++		if (session->copps[idx]) {
++			q6adm_close(routing_data->dev, session->copps[idx]);
++			session->copps[idx] = NULL;
++		}
++	}
++	session->copp_map = 0;
++
++	if (session->port_id < 0)
++		return;
++
++	copp = q6adm_open(routing_data->dev, session->port_id,
++			  session->path_type, session->sample_rate,
++			  session->channels, NULL_COPP_TOPOLOGY,
++			  session->perf_mode, session->bits_per_sample, 0, 0);
++	if (IS_ERR_OR_NULL(copp))
++		return;
++
++	idx = q6adm_get_copp_id(copp);
++	set_bit(idx, &session->copp_map);
++	session->copps[idx] = copp;
++
++	payload.port_id[num_copps] = session->port_id;
++	payload.copp_idx[num_copps] = idx;
++	num_copps++;
++	payload.num_copps = num_copps;
++	payload.session_id = stream_id;
++	q6adm_matrix_map(routing_data->dev, session->path_type,
++			 payload, session->perf_mode);
++}
++
+ static int msm_routing_put_audio_mixer(struct snd_kcontrol *kcontrol,
+ 				       struct snd_ctl_elem_value *ucontrol)
+ {
+@@ -545,6 +590,12 @@
+ 		snd_soc_dapm_mixer_update_power(dapm, kcontrol, 0, update);
+ 	}
+ 
++	if (session->fedai_id != -1) {
++		mutex_lock(&data->lock);
++		routing_remap_active_stream(session);
++		mutex_unlock(&data->lock);
++	}
++
+ 	return 1;
+ }
+ 
