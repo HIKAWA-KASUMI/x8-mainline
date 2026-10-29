@@ -150,6 +150,12 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
   DAPM 级 **`EAR_S`**（Switch，`amixer` 找不到该 kcontrol）。播 MM1→INT0_MI2S_RX 时 DSP 报
   `adm_matrix_map ... DSP returned error[2]` / `ret=-22`（AFE port 0x1035 =
   INT0_MI2S_RX 无法被 ADM 映射）。**听筒被 ADM 映射阻塞，不是 mixer 设置问题。**
-- **3.5mm**：走同一条 INT0 线路（HPHL/HPHR，`Analog` 前缀）。当前 boot 的
-  `/proc/bus/input/devices` 里没有 Headset Jack input 设备，`16-x8-jack.start` 未部署；
-  `HPHL/HPHR Impedance` 控件 mainline 驱动里也没有 → **插孔检测需重新实现**。
+- **3.5mm 耳机 ✓**（2026-10-30 实测出声）：走同一 INT0 线路（q6routing 里叫
+  `LPI_MI2S_RX_0`，q6afe 里 = INT0_MI2S_RX = 0x102e）。可用路由：
+  `LPI_MI2S_RX_0 Audio Mixer MultiMedia1=1`（注意 mainline 名是 `LPI_MI2S_RX_0`，
+  不是 stock 的 `INT0_MI2S_RX`）、`Digital RX1 MIX1 INP1=RX1`、
+  `Digital RX2 MIX1 INP1=RX2`、`Analog RDAC2 MUX=RX2`、`Analog HPHL=Switch`、
+  `Analog HPHR=Switch`，然后 `aplay -D hw:0,0`（MM1 → INT0 → HPHL/HPHR）。
+  听筒（EAR）仍未通：`EAR_S` 是 DAPM 控件、无独立 kcontrol，且 ADM 映射需再查。
+  插孔检测未实现（mainline 无 Headset Jack input 设备、无 `HPHL/HPHR Impedance` 控件），
+  当前需手动切路由，插拔自动切换待做。
