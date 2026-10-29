@@ -202,3 +202,19 @@ killall adsprpcd 2>/dev/null
   （DTS 已有节点，IIO 驱动）；ambient_light 视硬件实际型号另行处理。
 - 另：mmcblk 枚举会漂移（mmcblk0↔mmcblk1），fstab 已改 PARTUUID；
   ADSP 崩溃后下一次重启可能进 900e，属预期，长按电源 15–20s 即可。
+
+## 2026-10-30（续 3）proximity 硬件核查（SX9310）
+
+- 从 stock boot 分区备份（`backup/2026-10-25-stock-test/p12.img`）解出真实 X8 DTB：
+  - `proximity@28`（`semtech,sx9310`）挂在 **GENI SE8 `i2c@a80000`**
+    （TLMM GPIO 65/66，function qup8，400kHz），与 smartpa `@0x34` 同总线；
+  - `vdd-supply` = PM660L **LDO3**（2.8–3.008V），IRQ = TLMM 116；
+  - stock dtbo（fragment@60/61）再把该节点补上 `vdd1 = PM660 L13`。
+- 主线上 `i2c-smartpa` 用 i2c-gpio 位操作同一对引脚（GPIO65/66），TFA9874@0x34
+  正常；但 SX9310@0x28 始终 NACK：
+  - 驱动上电后 1ms / 50ms 两种延时都试过，均 `error -ENXIO: error reading WHOAMI`；
+  - `i2ctransfer w2@0x28` 同样 NACK；总线扫描仅 0x34(UU) 与 0x0e。
+- 结论：供电轨/总线/地址均与 stock 一致，芯片仍不应答 → 该 SAR 芯片在本机
+  很可能未贴片，或需要 stock 私有驱动里的额外使能（stock 源码未包含
+  CONFIG_INPUT_SX9310 的驱动文件）。**proximity 暂无可用路径**。
+- 已回滚 sx_common.c 的 50ms 实验延时（恢复 upstream 1ms）。
