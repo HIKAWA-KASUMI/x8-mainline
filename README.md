@@ -286,6 +286,8 @@ python3 scripts/fbflash.py boot boot.img
 | `init.d-bluetooth` | `/etc/init.d/bluetooth` | 启动 `bluetoothd`；`start_pre()` 先 unbind/bind 复位控制器 |
 | `init.d-x8-screenctl` | `/etc/init.d/x8-screenctl` | 空闲息屏 + 电源键切换背光 |
 | `x8-screenctl` | `/usr/local/bin/x8-screenctl` | 上述 service 的 Python daemon |
+| `fstab` | `/etc/fstab` | 块设备路径挂载 `/persist`、`/vendor`（ro；两者 UUID 与其他分区冲突） |
+| `init.d-hexagonrpcd` | `/etc/init.d/hexagonrpcd` | OpenRC 托管 hexagonrpcd（SSC 文件服务；`start_pre` bind `/persist/sensors`） |
 
 安装：
 
@@ -297,6 +299,8 @@ sudo install -m 755 rootfs/overlay/x8wifi-up.sh    /usr/local/bin/x8wifi-up.sh
 sudo install -m 755 rootfs/overlay/init.d-bluetooth /etc/init.d/bluetooth
 sudo install -m 755 rootfs/overlay/init.d-x8-screenctl /etc/init.d/x8-screenctl
 sudo install -m 755 rootfs/overlay/x8-screenctl    /usr/local/bin/x8-screenctl
+sudo install -m 644 rootfs/overlay/fstab           /etc/fstab
+sudo install -m 755 rootfs/overlay/init.d-hexagonrpcd /etc/init.d/hexagonrpcd
 sudo rc-update add rmtfs default
 sudo rc-update add x8wifi default
 sudo rc-update add bluetooth default
@@ -495,7 +499,7 @@ docs/               WiFi 完整攻关档案（51 节）
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
 | Venus 视频 | ❌ 未验证 | DTS 已 `okay`，未做 v4l2 回环 |
 | GPS（GNSS, QMI LOC） | ⚠️ 引擎/数据流已通，室外 fix 待测 | 新增 `x8-gps`（`tools/x8-gps.c`，已装 `/usr/local/bin`）：补齐 stock HAL 的 LOC 初始化（periodic + intermediate report + 全事件掩码）。实测引擎 `ON`、NMEA 流（GGA/RMC/GSA/VTG…）与周期位置指示正常；室内无星（GSV 空、GSA 无 fix、坐标为 modem 占位值）。PMIC PON 狗（硬复位）可做 900e 自救。见 `docs/GPS_LOC_2026-10-29.md` |
-| 传感器（ADSP SSC） | ❌ 用户态未接 | 运动/光/距全部在 ADSP SNS（QMI svc 0x190）；AP 侧仅 SX9310（DTS 已挂）。mainline 需 hexagonrpcd + vendor 传感器配置 + /persist + QRTR 客户端（`tools/ssc-qrtr.py` 已备，未测）。见 `docs/SENSOR_MAINLINE_2026-10-29.md` |
+| 传感器（ADSP SSC） | ✅ 已通（2026-10-30） | ADSP SNS over QRTR（svc 0x190）：registry 1 uid，枚举 9 个传感器（accel/gyro/mag/light/prox/hall/orient/pedometer/sensor_temperature），accel 10Hz 实测 z≈9.79 m/s²。hexagonrpcd 开机自启；依赖 `/persist` 早挂载（fstab 用块设备路径避开 UUID 冲突）且须在 ADSP 初始化前就绪。无 pressure/ambient_temperature/humidity。见 `docs/SENSOR_MAINLINE_2026-10-29.md` |
 | 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
 
 > 显示、蓝牙、GPU、IPA 已从本表移出——均在当前镜像实测可用，见上方状态表。

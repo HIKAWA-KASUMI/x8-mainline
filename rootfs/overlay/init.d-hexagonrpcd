@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="HexagonFS daemon for the SSC sensor file service"
+supervisor=supervise-daemon
+command=/usr/bin/hexagonrpcd
+command_args="-f /dev/fastrpc-adsp-secure -d adsp -s -R /usr/share/qcom/meizu/x8"
+output_log=/var/log/hexagonrpcd.log
+error_log=/var/log/hexagonrpcd.log
+respawn_delay=3
+respawn_max=0
+depend() { need localmount; after modules; }
+start_pre() {
+    mkdir -p /usr/share/qcom/meizu/x8/sensors
+    mountpoint -q /usr/share/qcom/meizu/x8/sensors || mount --bind /persist/sensors /usr/share/qcom/meizu/x8/sensors
+    [ -e /dev/fastrpc-adsp-secure ] || insmod /lib/modules/$(uname -r)/kernel/drivers/misc/fastrpc.ko
+}

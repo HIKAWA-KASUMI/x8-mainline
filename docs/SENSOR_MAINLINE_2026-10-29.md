@@ -115,8 +115,51 @@ mainline 侧已具备的条件：
   （USB `05c6:900e`，只能长按电源 15s）。`/etc/local.d/20-x8-sensors.start`
   （检测不到 registry 就重启 ADSP）已删除，**不要再加回**。
 - **registry=0 的根因之一**：`/etc/fstab` 原本为空（`/persist`、`/vendor` 靠手动挂载，
-  重启即失）；已补 UUID 条目（persist `57f8f4bc-…`、vendor `6d16bab1-…`，ro）。
+  重启即失）；曾按 UUID 补条目（persist `57f8f4bc-…`、vendor `6d16bab1-…`，ro）。
   hexagonrpcd 必须在 /persist 挂好且文件服务就绪后再让 ADSP 初始化，否则 registry 不加载。
+  （2026-10-30 复测：UUID 条目会挂错分区，最终改用块设备路径，见下节。）
 - 已部署：`/etc/init.d/hexagonrpcd`（supervise-daemon + start_pre 挂载/insmod）；
   `fastrpc.ko` 放 `/lib/modules/7.1.3-sdm670/kernel/drivers/misc/`（depmod 报 short read，
   只能显式 insmod）。
+
+## 2026-10-30（续）registry=0 根因修正与固化
+
+- **复现**：重启后 `--suid registry` 又回到 0 uid，hexagonrpcd 日志报
+  `Could not open /persist/sensors/registry/registry: No such file or directory`；
+  此时 `/etc/fstab` 实际为空（UUID 修复未生效）。
+- **真根因有两层**：
+  1. **UUID 冲突**：`mmcblk0p45`（PARTLABEL=persist）与 `mmcblk0p61`
+     （PARTLABEL=cache）共用同一 UUID `57f8f4bc-…`，`/dev/disk/by-uuid/…` 甚至指向
+     `mmcblk0p63`。按 UUID 挂 `/persist` 会挂到 cache 分区（无 `sensors/registry`），
+     registry 必然打不开。
+  2. **开机竞态**：`/etc/local.d/40-sensors.start`（stock 4.9 route C 遗留：
+     `/usr/local/bin/sensors-up.sh`，挂 `/persist`、`/vendor` 并起 vendor `adsprpcd`）
+     在 local 服务阶段才挂分区；hexagonrpcd（`need localmount`）可能先启动，
+     `start_pre` 的 `mount --bind /persist/sensors` 源尚未就绪 → 虚拟 FS 的
+     `/persist/sensors/registry/registry` 打开 ENOENT。
+- **修复**：
+  - `/etc/fstab` 改用稳定块设备路径（绕开 UUID 冲突）：
+    `/dev/mmcblk0p45 /persist ext4 ro`、`/dev/mmcblk0p14 /vendor ext4 ro`。
+    localmount 在 hexagonrpcd 之前挂好，`start_pre` 的 bind 源就绪。
+  - 禁用 `/etc/local.d/40-sensors.start`（→ `.disabled`）并停掉 vendor `adsprpcd`；
+    mainline 路线不需要 stock 4.9 的 sensorspd。
+  - 固化文件：`rootfs/overlay/fstab`、`rootfs/overlay/init.d-hexagonrpcd`。
+- **验证（重启后）**：日志无 registry ENOENT；`--suid registry` = 1 uid；
+  `--list` 枚举 9 个传感器（accel/gyro/mag/ambient_light/proximity/hall/
+  device_orient/pedometer/sensor_temperature；无 pressure/ambient_temperature/humidity）；
+  `--accel --rate 10` → x≈0.11 y≈0.38 z≈9.79 m/s² @9.81Hz。
+- **残留非致命日志**：`Could not open /persist/sensors/registry/sns_reg_config`、
+  `/sys/devices/soc0/*`（虚拟 FS 映射缺省项），不影响 registry 与取数。
+- **教训**：SNS registry 只在 ADSP 初始化时读取一次；主机端重启 hexagonrpcd
+  不会重载。必须保证开机时序（/persist 早挂载 + 文件服务先就绪），
+  **绝不能靠 ADSP remoteproc 重启来补救（900e）**。
+
+### 文件名与部署
+
+```bash
+sudo install -m 644 rootfs/overlay/fstab             /etc/fstab
+sudo install -m 755 rootfs/overlay/init.d-hexagonrpcd /etc/init.d/hexagonrpcd
+sudo rc-update add hexagonrpcd default   # 已存在则跳过
+mv /etc/local.d/40-sensors.start /etc/local.d/40-sensors.start.disabled
+killall adsprpcd 2>/dev/null
+```

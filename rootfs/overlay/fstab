@@ -1,0 +1,2 @@
+/dev/mmcblk0p45	/persist	ext4	ro	0 0
+/dev/mmcblk0p14	/vendor		ext4	ro	0 0
