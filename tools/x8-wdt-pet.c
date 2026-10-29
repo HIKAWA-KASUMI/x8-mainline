@@ -7,9 +7,13 @@
  * resets the phone by itself.
  *
  * Build on device:   gcc -O2 -o x8-wdt-pet x8-wdt-pet.c
- * Run:               x8-wdt-pet [timeout_sec]      (default 60, feeds every 2s)
+ * Run:               x8-wdt-pet [timeout_sec] [device]   (default 60, /dev/watchdog1)
  * Disarm cleanly:    kill -TERM <pid>              (writes 'V', closes)
- * Trigger reset:     kill -9 <pid>                 (no more feeds -> reset)
+ * Trigger reset:     kill -9 <pid>                 (needs nowayout=1; see below)
+ *
+ * nowayout=0 by default: a plain close disarms the WD. To make kill -9 a
+ * real dead-man test (and to protect unattended runs), first:
+ *   echo 1 > /sys/class/watchdog/watchdog1/nowayout
  */
 #include <fcntl.h>
 #include <signal.h>
@@ -30,17 +34,24 @@ static void on_sig(int sig)
 int main(int argc, char **argv)
 {
 	int t = argc > 1 ? atoi(argv[1]) : 60;
+	const char *dev = argc > 2 ? argv[2] : "/dev/watchdog1";
 	int fd, to;
 	char v = 'V';
 
 	if (t <= 0)
 		t = 60;
 
-	fd = open("/dev/watchdog", O_WRONLY);
+	if (access(dev, F_OK) != 0) {
+		dev = "/dev/watchdog";
+		fd = open(dev, O_WRONLY);
+	} else {
+		fd = open(dev, O_WRONLY);
+	}
 	if (fd < 0) {
-		perror("open /dev/watchdog");
+		perror(dev);
 		return 1;
 	}
+	fprintf(stderr, "using %s\n", dev);
 
 	to = t;
 	if (ioctl(fd, WDIOC_SETTIMEOUT, &to) < 0)
