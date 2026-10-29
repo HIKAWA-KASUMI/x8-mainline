@@ -100,7 +100,8 @@ $ ping -c2 1.1.1.1
    WiFi/BT/触摸/电源键全内建（`=y`），显示走 `simple-framebuffer`
 3. **initrd 与 rootfs 服务**（`initrd/`, `rootfs/overlay/`）— 固件 staging 与开机自启
 4. **用户态工具**（`scripts/`）— 构建/刷机脚本、蓝牙配对助手、
-   `scripts/screen/x8-screenctl`（空闲息屏 + 电源键切换背光）
+   `scripts/screen/x8-screenctl`（空闲息屏 + 电源键切换背光）、
+   `scripts/reboot-fastboot.c`（RESTART2 一键进 LK fastboot，免按键）
 
 文档：
 - `docs/FINAL_ARCHIVE.md` — WiFi 攻关的每个根因，共 51 节
@@ -117,6 +118,7 @@ $ ping -c2 1.1.1.1
 - `docs/SENSOR_MAINLINE_2026-10-29.md` — 传感器 mainline 路线：ADSP SSC over QRTR + hexagonrpcd + ssc-qrtr 工具
 - `docs/VENUS_MAINLINE_2026-10-30.md` — Venus 硬解/硬编：固件 staging、v4l2 回环、stock 固件 EOS quirk（0xdeadb000）、并发会话修复（补丁 26）与 MPEG2 OPB 特例（补丁 24）
 - `docs/CPUFREQ_2026-10-30.md` — CPU 调频：qcom-cpufreq-hw + schedutil、OSM L3 投票、负载实测与大核 LMH 说明
+- `docs/TODO_2026-10-30.md` — 小尾巴与后续调优清单（MPEG2 Q08C、WCD 配置残留、CPU 基准、温控/功耗等）
 
 ---
 
