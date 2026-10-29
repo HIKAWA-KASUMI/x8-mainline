@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-# X8 mainline volume keys: KEY_VOLUMEUP/KEY_VOLUMEDOWN -> SoftMaster (softvol)
-# and Digital RX1/RX2 (headphone HW volume). Works on pmOS console images.
+# X8 mainline volume keys: KEY_VOLUMEUP/DOWN -> SoftMaster (softvol)
+# + Digital RX1/RX2 (headphone HW volume). Long-press repeat is done here so it
+# works for both gpio-keys (vol-up) and pm8941 RESIN (vol-down, no EV_REP).
+import errno
 import os
+import select
 import struct
 import subprocess
 import sys
@@ -11,9 +14,13 @@ EV_KEY = 1
 KEY_VOLUMEDOWN = 114
 KEY_VOLUMEUP = 115
 EVENT_FMT = struct.Struct('llHHi')
-STEP_SOFT = 16          # 0..255
-STEP_HW = 4             # 0..124 (0.5 dB steps, 124 = 0 dB)
-STATE_FILE = '/run/x8-volume.state'
+STEP_SOFT = 8           # 0..255, ~1.6 dB per step
+STEP_HW = 2             # 0..56 (safe max)
+REPEAT_DELAY = 0.40     # s held before repeating
+REPEAT_PERIOD = 0.10    # s between repeats
+STATE_DIR = '/var/lib/x8-volume'
+LEGACY_SOFT = '/run/x8-volume.state'
+LEGACY_HW = '/run/x8-volume.state.hw'
 
 
 def amixer(*args):
@@ -21,93 +28,124 @@ def amixer(*args):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def read_soft():
+def load_state(name, legacy, default):
+    for path in (os.path.join(STATE_DIR, name), legacy):
+        try:
+            with open(path) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            continue
+    return default
+
+
+def save_state(name, legacy, v):
     try:
-        with open(STATE_FILE) as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return 128
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(os.path.join(STATE_DIR, name), 'w') as f:
+            f.write(str(v))
+        return
+    except OSError:
+        pass
+    try:
+        with open(legacy, 'w') as f:
+            f.write(str(v))
+    except OSError:
+        pass
+
+
+def read_soft():
+    return load_state('soft', LEGACY_SOFT, 128)
 
 
 def write_soft(v):
     v = max(0, min(255, v))
     amixer('cset', 'name=SoftMaster', str(v))
-    try:
-        with open(STATE_FILE, 'w') as f:
-            f.write(str(v))
-    except OSError:
-        pass
+    save_state('soft', LEGACY_SOFT, v)
     return v
 
 
 def read_hw():
-    try:
-        with open(STATE_FILE + '.hw') as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return 56
+    return load_state('hw', LEGACY_HW, 56)
 
 
 def write_hw(v):
     v = max(0, min(56, v))
     for ctl in ('Digital RX1 Digital Volume', 'Digital RX2 Digital Volume'):
         amixer('cset', 'name=' + ctl, str(v))
-    try:
-        with open(STATE_FILE + '.hw', 'w') as f:
-            f.write(str(v))
-    except OSError:
-        pass
+    save_state('hw', LEGACY_HW, v)
     return v
 
 
-def find_devices():
-    devs = []
+def open_new(fds, paths):
     for i in range(0, 8):
         path = '/dev/input/event%d' % i
+        if path in paths:
+            continue
         try:
-            with open(path, 'rb') as f:
-                pass
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
             continue
-        devs.append(path)
-    return devs
+        fds[fd] = path
+        paths[path] = fd
 
 
 def main():
-    soft = read_soft()
-    hw = read_hw()
-    write_soft(soft)
-    write_hw(hw)
-    devs = find_devices()
-    if not devs:
+    soft = write_soft(read_soft())
+    hw = write_hw(read_hw())
+    fds = {}
+    paths = {}
+    open_new(fds, paths)
+    if not fds:
         print('no input devices', file=sys.stderr)
         return 1
-    fds = {}
-    for d in devs:
+    held = {}
+    last_scan = time.monotonic()
+    while True:
+        now = time.monotonic()
+        if now - last_scan >= 2.0:
+            open_new(fds, paths)
+            last_scan = now
         try:
-            fds[os.open(d, os.O_RDONLY | os.O_NONBLOCK)] = d
-        except OSError:
-            pass
-    while fds:
-        try:
-            ready, _, _ = __import__('select').select(list(fds), [], [], 5)
+            ready, _, _ = select.select(list(fds), [], [], 0.05)
         except InterruptedError:
             continue
+        now = time.monotonic()
         for fd in ready:
             try:
                 data = os.read(fd, EVENT_FMT.size * 32)
-            except OSError:
+            except OSError as e:
+                if e.errno == errno.EAGAIN:
+                    continue
+                path = fds.pop(fd, None)
+                if path:
+                    paths.pop(path, None)
+                for k in [k for k in held if k[0] == fd]:
+                    held.pop(k, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
                 continue
             for off in range(0, len(data) - EVENT_FMT.size + 1, EVENT_FMT.size):
                 _s, _us, etype, code, value = EVENT_FMT.unpack_from(data, off)
-                if etype != EV_KEY or value not in (1, 2):
+                if etype != EV_KEY or code not in (KEY_VOLUMEUP, KEY_VOLUMEDOWN):
                     continue
-                if code == KEY_VOLUMEUP:
-                    soft = write_soft(soft + STEP_SOFT)
-                    hw = write_hw(hw + STEP_HW)
-                elif code == KEY_VOLUMEDOWN:
-                    soft = write_soft(soft - STEP_SOFT)
-                    hw = write_hw(hw - STEP_HW)
+                key = (fd, code)
+                sign = 1 if code == KEY_VOLUMEUP else -1
+                if value == 1:
+                    soft = write_soft(soft + sign * STEP_SOFT)
+                    hw = write_hw(hw + sign * STEP_HW)
+                    held[key] = now + REPEAT_DELAY
+                elif value == 0:
+                    held.pop(key, None)
+                # value == 2: kernel autorepeat is ignored, we repeat ourselves
+        now = time.monotonic()
+        for key, nxt in list(held.items()):
+            if now >= nxt:
+                sign = 1 if key[1] == KEY_VOLUMEUP else -1
+                soft = write_soft(soft + sign * STEP_SOFT)
+                hw = write_hw(hw + sign * STEP_HW)
+                held[key] = now + REPEAT_PERIOD
     return 0
 
 

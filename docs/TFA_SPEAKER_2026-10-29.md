@@ -176,3 +176,21 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
   daemon 上限已钳到 56（初始 56）；长按音量键支持内核重复事件（value=2）。
 - 耳机/外放手动切换：`x8-headphone on|off`（on 关 SEC MI2S 路由、开 LPI_MI2S_RX_0；
   off 反之）。MBHC 自动插拔检测仍未接线，先用该脚本过渡。
+
+## 2026-10-30 收尾
+
+- 插孔检测根因：SPMI codec 二次 probe 导致 ASoC 卡 unbind/rebind，ALSA 卡重建时
+  jack input 被释放，而 `sm8250_snd_data.jack_setup` 仍为 true，MBHC 持悬空指针
+  （插拔时 snd_jack_report refcount WARN/UAF）。
+  修复：`sm8250_snd_exit()` 在卡 unbind 时对 LPI_MI2S_RX_0 / TX_CODEC_DMA_TX_* 的
+  codec 调 `snd_soc_component_set_jack(NULL)` 并清 `jack_setup`，rebind 时重建。
+  已重编 snd-soc-sm8250.ko 并部署。
+- 插孔自动切换：`x8-jackd` 读 evdev `Meizu-X8 Headset Jack` 的 SW_HEADPHONE_INSERT
+  事件（EVIOCGSW 取初值），插/拔自动跑 `x8-headphone on|off`；开机自启
+  `18-x8-jack.start`。实测开机插着耳机自动走耳机路由。
+- 默认 PCM 改为 hw:0,0（MultiMedia1）：MM1 同时可驱动 SEC MI2S（外放，DAPM 验证
+  TFA OUTL On）与 LPI MI2S RX0（耳机），`aplay -D default` 在外放/耳机两种模式下
+  都可用。
+- 音量键优化：步进 SoftMaster 8 / Digital RX 2；长按连发由 daemon 实现（RESIN 无
+  EV_REP），0.4s 后每 0.1s 一步；音量状态持久化到 /var/lib/x8-volume（重启保留）；
+  修复输入设备消失时 select 空转。
