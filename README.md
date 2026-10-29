@@ -93,7 +93,7 @@ $ ping -c2 1.1.1.1
 
 四层内容：
 
-1. **源码补丁**（`kernel/patches/`）— 20 个 patch，覆盖设备树、ath10k WiFi、
+1. **源码补丁**（`kernel/patches/`）— 26 个 patch，覆盖设备树、ath10k WiFi、
    QMI/SCM/SMMU、显示与触摸所需的一切内核侧改动
 2. **完整配置**（`kernel/config/x8-full.config`）— 8499 行内核 `.config`，
    WiFi/BT/触摸/电源键全内建（`=y`），显示走 `simple-framebuffer`
@@ -114,7 +114,7 @@ $ ping -c2 1.1.1.1
 - `docs/AUDIO_MIC_BRINGUP_2026-10-28.md` — 麦克风 bring-up：vendor 栈缺 PDM RX 的根因、切 mainline msm8916-wcd codec（USID3 节点/ahbix/assigned rate）、声学环回实测
 - `docs/GPS_LOC_2026-10-29.md` — GPS 实测：QMI LOC over QRTR 打通、follow-nmea 触发 900e、PMIC 看门狗自救方案
 - `docs/SENSOR_MAINLINE_2026-10-29.md` — 传感器 mainline 路线：ADSP SSC over QRTR + hexagonrpcd + ssc-qrtr 工具
-- `docs/VENUS_MAINLINE_2026-10-30.md` — Venus 硬解/硬编：固件 staging、v4l2 回环、stock 固件 EOS quirk（0xdeadb000）与补丁 24/25
+- `docs/VENUS_MAINLINE_2026-10-30.md` — Venus 硬解/硬编：固件 staging、v4l2 回环、stock 固件 EOS quirk（0xdeadb000）、并发会话修复（补丁 26）与 MPEG2 OPB 特例（补丁 24）
 
 ---
 
@@ -163,7 +163,7 @@ for p in kernel/patches/*.patch; do
 done
 ```
 
-> 已验证：从干净的 `sdm670-v7.1.3` 应用 20 个 patch 后，与开发者工作树**逐字节一致**。
+> 已验证：从干净的 `sdm670-v7.1.3` 应用 26 个 patch 后，与开发者工作树**逐字节一致**。
 
 ### 3. 配置
 
@@ -476,7 +476,7 @@ mdss/dpu/dsi 的 `runtime_suspend` 返回 `-EBUSY` 规避 genpd 掉电无效，
 ## 目录
 
 ```
-kernel/patches/     25 个内核源码 patch（可重放，已验证逐字节一致）
+kernel/patches/     26 个内核源码 patch（可重放，已验证逐字节一致）
 kernel/config/      x8-full.config（8502 行完整配置）
 initrd/init         打补丁的 initrd 主脚本（源码）
 initrd/init_functions.sh  postmarketOS initrd 函数库（源码）
@@ -500,7 +500,7 @@ docs/               WiFi 完整攻关档案（51 节）
 | 数据连接 / 通话 | ❌ 用户态未接 | IPA/rmnet 驱动已就绪；QMI WDS/Voice 服务已枚举 |
 | 电池 / 充电 | ⚠️ 基础可用 | 插拔/充放电/FG 实测通过；容量模型未校准（3050mAh 初始猜测），SMB1355 并联快充未接 |
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
-| Venus 视频 | ✅ 硬解/硬编 | `/dev/video0` 解码（H264/VP8/VP9/HEVC/MPEG2 → NV12），`/dev/video1` 编码（NV12 → H264）；320x240 60 帧 H.264 编解码往返通过。stock 固件 `VIDEO.VE.5.0-00073` 不认 NULL EOS 地址，需补丁 24/25（0xdeadb000）才能 flush DPB。开机 `/etc/local.d/16-x8-venus.start` 自动加载。见 `docs/VENUS_MAINLINE_2026-10-30.md` |
+| Venus 视频 | ✅ 硬解/硬编（MPEG2 限 Q08C） | `/dev/video0` 解码 H264/VP8/VP9/HEVC/MPEG2，`/dev/video1` 编码 NV12→H264/VP8/HEVC；H.264 60 帧往返、VP9/VP8/HEVC 实测通过。编+解并发会话已修复（补丁 26）。stock `VIDEO.VE.5.0-00073` 不认 NULL EOS 地址（补丁 24/25，0xdeadb000），MPEG2 不支持 OPB，只能单输出 Q08C（补丁 24；GStreamer 标准 NV12 路径不可用）。开机 `/etc/local.d/16-x8-venus.start` 自动加载。见 `docs/VENUS_MAINLINE_2026-10-30.md` |
 | GPS（GNSS, QMI LOC） | ⚠️ 引擎/数据流已通，室外 fix 待测 | 新增 `x8-gps`（`tools/x8-gps.c`，已装 `/usr/local/bin`）：补齐 stock HAL 的 LOC 初始化（periodic + intermediate report + 全事件掩码）。实测引擎 `ON`、NMEA 流（GGA/RMC/GSA/VTG…）与周期位置指示正常；室内无星（GSV 空、GSA 无 fix、坐标为 modem 占位值）。PMIC PON 狗（硬复位）可做 900e 自救。见 `docs/GPS_LOC_2026-10-29.md` |
 | 传感器（ADSP SSC） | ⚠️ 7/9 可用 | ADSP SNS over QRTR（svc 0x190）：registry 1 uid；accel/gyro/mag/hall/orient/pedometer/sensor_temperature 取数实测通过（accel z≈9.79 m/s² @10Hz）。**proximity / ambient_light 使能会使 ADSP 崩溃（prox 已致一次 900e）**，vendor config/socinfo 服务补全后重试仍崩，已永久禁用；AP 侧 SX9310@0x28 无 ACK（未贴片或需 vendor 私有使能）。hexagonrpcd 开机自启，依赖 `/persist` 早挂载（fstab 用 PARTUUID 避开 UUID 冲突与 mmcblk 枚举漂移）。libssc/ssccli 可用。无 pressure/温湿度。见 `docs/SENSOR_MAINLINE_2026-10-29.md` |
 | 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |

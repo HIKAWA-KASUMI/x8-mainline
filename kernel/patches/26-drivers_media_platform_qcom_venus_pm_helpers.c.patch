@@ -1,0 +1,21 @@
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -659,6 +659,18 @@
+ 	if (inst->clk_data.core_id != VIDC_CORE_ID_DEFAULT)
+ 		return 0;
+ 
++	/*
++	 * X8: the stock 5.0-00073 firmware rejects VIDEOCORES_USAGE when a
++	 * second session is active (HFI_ERR_SESSION_CMDSIZE, data2=0x2002).
++	 * Use the fixed hardware mapping (decoder -> core1, encoder -> core2)
++	 * and let the firmware default to it.
++	 */
++	if (inst->session_type == VIDC_SESSION_TYPE_DEC)
++		inst->clk_data.core_id = VIDC_CORE_ID_1;
++	else
++		inst->clk_data.core_id = VIDC_CORE_ID_2;
++	return 0;
++
+ 	cur_inst_load = load_per_instance(inst);
+ 	cur_inst_load *= inst->clk_data.vpp_freq;
+ 	/*TODO : divide this inst->load by work_route */
