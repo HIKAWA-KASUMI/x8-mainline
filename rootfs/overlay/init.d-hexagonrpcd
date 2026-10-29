@@ -9,7 +9,25 @@ respawn_delay=3
 respawn_max=0
 depend() { need localmount; after modules; }
 start_pre() {
-    mkdir -p /usr/share/qcom/meizu/x8/sensors
-    mountpoint -q /usr/share/qcom/meizu/x8/sensors || mount --bind /persist/sensors /usr/share/qcom/meizu/x8/sensors
+    FW=/usr/share/qcom/meizu/x8
+    mkdir -p "$FW/sensors" "$FW/socinfo"
+
+    # Older layout: whole /persist/sensors bind, no vendor sensor configs.
+    if mountpoint -q "$FW/sensors"; then
+        umount "$FW/sensors" 2>/dev/null
+    fi
+
+    mkdir -p "$FW/sensors/registry" "$FW/sensors/config"
+    mountpoint -q "$FW/sensors/registry" || \
+        mount --bind /persist/sensors/registry "$FW/sensors/registry"
+    if [ -d /vendor/etc/sensors/config ]; then
+        mountpoint -q "$FW/sensors/config" || \
+            mount --bind /vendor/etc/sensors/config "$FW/sensors/config"
+    fi
+    [ -e "$FW/sensors/sns_reg.conf" ] || \
+        ln -sf /vendor/etc/sensors/sns_reg_config "$FW/sensors/sns_reg.conf"
+    [ -e "$FW/socinfo/soc0" ] || \
+        ln -sf /sys/devices/soc0 "$FW/socinfo/soc0"
+
     [ -e /dev/fastrpc-adsp-secure ] || insmod /lib/modules/$(uname -r)/kernel/drivers/misc/fastrpc.ko
 }

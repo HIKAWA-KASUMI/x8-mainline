@@ -499,7 +499,7 @@ docs/               WiFi 完整攻关档案（51 节）
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
 | Venus 视频 | ❌ 未验证 | DTS 已 `okay`，未做 v4l2 回环 |
 | GPS（GNSS, QMI LOC） | ⚠️ 引擎/数据流已通，室外 fix 待测 | 新增 `x8-gps`（`tools/x8-gps.c`，已装 `/usr/local/bin`）：补齐 stock HAL 的 LOC 初始化（periodic + intermediate report + 全事件掩码）。实测引擎 `ON`、NMEA 流（GGA/RMC/GSA/VTG…）与周期位置指示正常；室内无星（GSV 空、GSA 无 fix、坐标为 modem 占位值）。PMIC PON 狗（硬复位）可做 900e 自救。见 `docs/GPS_LOC_2026-10-29.md` |
-| 传感器（ADSP SSC） | ✅ 已通（2026-10-30） | ADSP SNS over QRTR（svc 0x190）：registry 1 uid，枚举 9 个传感器（accel/gyro/mag/light/prox/hall/orient/pedometer/sensor_temperature），accel 10Hz 实测 z≈9.79 m/s²。hexagonrpcd 开机自启；依赖 `/persist` 早挂载（fstab 用块设备路径避开 UUID 冲突）且须在 ADSP 初始化前就绪。无 pressure/ambient_temperature/humidity。见 `docs/SENSOR_MAINLINE_2026-10-29.md` |
+| 传感器（ADSP SSC） | ⚠️ 7/9 可用 | ADSP SNS over QRTR（svc 0x190）：registry 1 uid；accel/gyro/mag/hall/orient/pedometer/sensor_temperature 取数实测通过（accel z≈9.79 m/s² @10Hz）。**proximity / ambient_light 使能会使 ADSP 崩溃（prox 已致一次 900e）**，待 vendor sensor config 服务补全后再测。hexagonrpcd 开机自启，依赖 `/persist` 早挂载（fstab 用块设备路径避开 UUID 冲突）。无 pressure/温湿度。见 `docs/SENSOR_MAINLINE_2026-10-29.md` |
 | 相机 / 指纹 | ❌ 无驱动 | mainline 无对应驱动或不适用 |
 
 > 显示、蓝牙、GPU、IPA 已从本表移出——均在当前镜像实测可用，见上方状态表。

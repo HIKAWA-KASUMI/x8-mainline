@@ -163,3 +163,28 @@ sudo rc-update add hexagonrpcd default   # 已存在则跳过
 mv /etc/local.d/40-sensors.start /etc/local.d/40-sensors.start.disabled
 killall adsprpcd 2>/dev/null
 ```
+
+## 2026-10-30 传感器逐项验证（7/9 通过；prox/light 致 900e）
+
+| 传感器 | 状态 | 实测 |
+|---|---|---|
+| accel | ✅ | x≈0.11 y≈0.38 z≈9.79 m/s² @9.81Hz |
+| gyro | ✅ | 静态 x≈-0.002 y≈0.004 z≈0.003 rad/s @9.5Hz |
+| mag | ✅ | x≈65 y≈65 z≈-79（未校准）@10Hz |
+| sensor_temperature | ✅ | ≈34.5 °C @1Hz |
+| device_orient | ✅ | state=-1 |
+| hall | ✅ | state=0 |
+| pedometer | ✅ | config resp=0（静止，步数 0） |
+| ambient_light | ⛔ | 使能（on-change）即整机重启 |
+| proximity | ⛔ | 使能（on-change）即 ADSP 崩溃 → **05c6:900e crashdump** |
+| pressure / ambient_temperature / humidity | — | registry 无 SUID（本机无此传感器） |
+
+- **事故**：先试 `--stream ambient_light --onchange` → 设备在使能时内核挂死/重启（自动恢复）；
+  再试 `--stream proximity --onchange` → 直接进 900e（USB `05c6:900e`，只能长按电源 15–20s）。
+- **推测**：hexagonrpcd 虚拟 FS 只提供 `/persist/sensors/registry/registry` 一个文件，
+  `/vendor/etc/sensors/config` 为空目录、无 `/sys/devices/soc0`，ADSP 在使能这两类传感器时
+  缺 per-sensor JSON/校准数据而崩溃。已把 `start_pre` 改为：
+  bind `/persist/sensors/registry`、bind `/vendor/etc/sensors/config`、
+  `sns_reg.conf → /vendor/etc/sensors/sns_reg_config`、`socinfo/soc0 → /sys/devices/soc0`。
+- **规则**：**在 vendor config 生效并有人在场可物理恢复之前，不要再使能 proximity /
+  ambient_light**。仅启用这两类传感器就可能触发 900e，与“不要重启 ADSP”同级的风险。
