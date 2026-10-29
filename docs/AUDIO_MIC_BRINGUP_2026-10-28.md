@@ -404,7 +404,20 @@ PM660L 录音路线到此为止（保留代码不删，仅记录为不可用）�
   （sha256 `2e6a9183b194f33ad82a01692dfc6e63bf2a5dc5140003f9f3b8011bb3381a08`）；
   模块在 `/home/user/audmod/snd-soc-msm8916-{analog,digital}.ko`。
 
-### 10.4 遗留
+### 10.4 稳定性事件（2026-10-29 下午）
+
+- 环回声学测试（扬声器 1kHz + 麦克风采集）结束约 5–10 分钟后，设备**自重启**
+  （用户远程确认非手动操作；设备无 RTC，时钟停在 1970，无法精确对时）。
+- 当前 boot 干净：无 panic/oops、pstore 为空、声卡开机自动恢复。
+- 判断：ADSP fatal 在本 boot 上表现为整机复位（与 GPS 会话中 **modem**
+  fatal → 900e 挂起不同）；当时 PMIC PON 看门狗未武装
+  （`/dev/watchdog1` 存在、nowayout=0、无喂狗进程），复位机制来自
+  SoC/PMIC 硬件路径，不是 WDT。
+- 下次测试前：先按 `research/GPS_LOC_2026-10-29.md` §3 武装 PMIC PON WDT
+  （`x8-wdt-pet 60 &`），并保持用户在场。未复现前不要无人值守跑长时间
+  播放/采集组合。
+
+### 10.5 遗留
 
 - 听筒/耳机主观确认；3.5mm 插拔（MBHC 阈值先用 sargo 的
   75/150/237/437/437）。
