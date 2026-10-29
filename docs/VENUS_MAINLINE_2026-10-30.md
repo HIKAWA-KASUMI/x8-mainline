@@ -56,8 +56,16 @@ gst-launch-1.0 -q filesrc location=/tmp/venus.h264 \
   ! h264parse ! v4l2h264dec ! filesink location=/tmp/out.yuv
 ```
 
-- 编码输出 402,872 B；解码输出 8,847,360 B =
-  60 × 147,456（NV12，stride 384、height 256 对齐）。
+- H.264：编码输出 402,872 B；解码输出 8,847,360 B =
+  60 × 147,456（NV12，stride 384、height 256 对齐）；GStreamer exit 0。
+- HEVC：`v4l2h265enc` 编 30 帧到文件 → `h265parse ! v4l2h265dec`
+  单独解码，exit 0。
+- VP8：`v4l2vp8enc` 单独编码 exit 0；解码需要 IVF/WebM 样本，未验证。
+- 编解码**并发**（同一 pipeline 里 `v4l2h264enc ! v4l2h264dec`）失败：
+  第二个（解码）会话 setup 时报 `session error: event id:100e (2002)`，
+  H.264/VP8/HEVC 都复现；单会话编或解正常。疑为 stock 5.0-00073 固件
+  的多会话限制（或驱动 HFI 属性包兼容性），待查。
+- VP9/MPEG2 解码未验证（格式已枚举）。
 - `v4l2-ctl -d /dev/video0 --list-formats-out` 与 `--list-formats`
   输出与上面格式列表一致。
 - 工具：`apk add v4l-utils gst-plugins-base gst-plugins-good
@@ -86,7 +94,7 @@ Iris2 且固件 <= 1.0.87 的旧 quirk 仍然发 0。
 
 ## 限制 / 未做
 
-- 尚未逐一验证 VP8/VP9/HEVC/MPEG2 的实际解码（格式已枚举）。
+- 并发编+解会话不可用（见上）；单会话编/解已验证 H.264、HEVC。
 - 未测高码率/4K/功耗；无桌面 compositor，未接 kmssink 播放。
 - EOS 修复为本地补丁（未上报 upstream）；换用新版 venus 固件前不要删除。
 - 与音频/传感器子系统无耦合；venus 固件走 SCM PAS（PAS id 9），
