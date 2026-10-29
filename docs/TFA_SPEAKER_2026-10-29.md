@@ -138,3 +138,18 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
    2ms 恢复是否造成起始爆音，需听感确认（目前无杂音）。
 3. 听筒与扬声器同时出声的混音路由（现在只自动设了 SEC MI2S 扬声器）。
 4. 录音（PDM TX）仍全零，未处理。
+
+## 2026-10-30 复验（mainline 7.1.3，重启后）
+
+- **扬声器 ✓**：重启后 autostart 的 amixer 在声卡就绪前执行（模块 ~161s 才加载，脚本只等
+  20s），路由未设上 → aplay 报 `no backend DAIs enabled for MultiMedia2`。手动设
+  `SEC_MI2S_RX Audio Mixer MultiMedia1/2 = 1` 后 `aplay -D hw:0,1` 正常出声
+  （MM2 → SEC MI2S → TFA9874）。autostart 等待已改为最长 150s 并补 CIC1 设置。
+- **听筒 ✗**：mainline 驱动没有 stock 的 `RX1 MIX1 INP1`/`RX2 MIX1 INP1`/`RDAC2 MUX`/
+  `EAR PA Gain`；实际控件是 **`Analog RDAC2 MUX`**（RX1/RX2，回读恒 ZERO 属门控）和
+  DAPM 级 **`EAR_S`**（Switch，`amixer` 找不到该 kcontrol）。播 MM1→INT0_MI2S_RX 时 DSP 报
+  `adm_matrix_map ... DSP returned error[2]` / `ret=-22`（AFE port 0x1035 =
+  INT0_MI2S_RX 无法被 ADM 映射）。**听筒被 ADM 映射阻塞，不是 mixer 设置问题。**
+- **3.5mm**：走同一条 INT0 线路（HPHL/HPHR，`Analog` 前缀）。当前 boot 的
+  `/proc/bus/input/devices` 里没有 Headset Jack input 设备，`16-x8-jack.start` 未部署；
+  `HPHL/HPHR Impedance` 控件 mainline 驱动里也没有 → **插孔检测需重新实现**。

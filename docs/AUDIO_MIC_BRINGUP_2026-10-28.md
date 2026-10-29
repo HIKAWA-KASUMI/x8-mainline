@@ -436,3 +436,11 @@ PM660L 录音路线到此为止（保留代码不删，仅记录为不可用）�
 - TFA 0x10/0x11 播放中读取（tools/tfareg2 在 /tmp 已丢，需重建）。
 - UCM/默认路由：把 DEC1 MUX/ADC1 Volume/MM1 采集路由写进 autostart 或 UCM。
 - AMIC2/AMIC3（耳机麦/副麦）验证。
+
+## 2026-10-30 复验
+
+- 控件全对（`MultiMedia1 Mixer LPI_MI2S_TX_3=1`、`Digital CIC1 MUX=AMIC`、
+  `Digital DEC1 MUX=ADC1`、`Analog ADC1 Volume=6dB`）时 `arecord` 仍全零
+  （240000 帧 peak=0/rms=0）；autostart 还漏设 `Digital CIC1 MUX`。
+- 下一步：查 DAPM 里 AMIC1/ADC1 是否上电（debugfs 实际路径
+  `/sys/kernel/debug/asoc/<card>/dapm/`），以及 LPI TX3 时钟/PDM 路径。

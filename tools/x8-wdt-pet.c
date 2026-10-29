@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -63,8 +64,13 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_sig);
 
 	while (!stop) {
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		fprintf(stderr, "%.3f feed begin\n", ts.tv_sec + ts.tv_nsec / 1e9);
 		if (write(fd, "\0", 1) != 1)
 			perror("write");
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		fprintf(stderr, "%.3f feed ok\n", ts.tv_sec + ts.tv_nsec / 1e9);
 		sleep(2);
 	}
 

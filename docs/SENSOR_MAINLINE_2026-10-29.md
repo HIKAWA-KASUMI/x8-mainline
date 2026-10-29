@@ -104,3 +104,19 @@ mainline 侧已具备的条件：
 - SSC 就绪依赖 vendor 配置文件；若 vendor 分区不可用，需要从备份提取
   `/vendor/etc/sensors/config`（`backup/` 里没有 userdata，但 vendor 分区在设备上）。
 - `qrtr://1` 是否就是 ADSP、SSC 的 port 是多少，以 NS 查找结果为准（工具会打印）。
+
+## 2026-10-30 进展
+
+- **链路打通**：`fastrpc.ko`（`make M=drivers/misc` 构建，insmod →
+  `/dev/fastrpc-adsp-secure`）+ `hexagonrpcd -f /dev/fastrpc-adsp-secure -d adsp -s
+  -R /usr/share/qcom/meizu/x8`（`/persist/sensors` bind 过去）。registry 探针 1 uid 时
+  `--list` 枚举 11 个传感器；加速度实测 z≈9.79 m/s² @9.85Hz 正常。
+- **⚠ 危险教训**：ADSP remoteproc `stop`/`start` 三次里两次把整机打进 900e
+  （USB `05c6:900e`，只能长按电源 15s）。`/etc/local.d/20-x8-sensors.start`
+  （检测不到 registry 就重启 ADSP）已删除，**不要再加回**。
+- **registry=0 的根因之一**：`/etc/fstab` 原本为空（`/persist`、`/vendor` 靠手动挂载，
+  重启即失）；已补 UUID 条目（persist `57f8f4bc-…`、vendor `6d16bab1-…`，ro）。
+  hexagonrpcd 必须在 /persist 挂好且文件服务就绪后再让 ADSP 初始化，否则 registry 不加载。
+- 已部署：`/etc/init.d/hexagonrpcd`（supervise-daemon + start_pre 挂载/insmod）；
+  `fastrpc.ko` 放 `/lib/modules/7.1.3-sdm670/kernel/drivers/misc/`（depmod 报 short read，
+  只能显式 insmod）。
