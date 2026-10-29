@@ -21,6 +21,7 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪）。debugfs `gpu` 转储在恢复失败态会崩 → 已加 `kernel/patches/21/22`（msm_gem dma-sgt 校验，最坏降级为跳过 unmap+报错），归档镜像 `release/boot.gpu-guard.img` |
 | IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
 | 电池 / 充电 | **基础可用** | 插拔检测/充电（SDP 470mA）/放电（-380mA）/FG 电压电流温度实测正常；容量模型未校准、SMB1355 快充未启用、UPower 未接，见 `docs/BATTERY_VERIFY_2026-10-29.md` |
+| **音频（扬声器/听筒/麦克风）** | **可用** | 内置 codec 已切到 mainline msm8916-wcd 栈（PM660L ADC→PDM→LPASS，镜像 `boot.maincdc3.img`）：麦克风声学环回实测录到 1kHz（peak 1490，`Analog ADC1 Volume=8`）；扬声器（TFA9874，SEC MI2S）出声且无杂音（用户实测）；听筒路由 `Analog RDAC2 MUX=RX1`/`Analog EAR_S` 已通（耳听确认待补）。旧 vendor codec 栈缺 PDM RX 采集路径导致录音全零，已弃用。见 `docs/AUDIO_MIC_BRINGUP_2026-10-28.md`、`docs/TFA_SPEAKER_2026-10-29.md` |
 
 以下仍未打通，原因见文末「未完成」：
 **系统睡眠（s2idle 会变砖）**、数据/通话（QMI WDS/Voice 服务已枚举，
@@ -90,6 +91,7 @@ $ ping -c2 1.1.1.1
 - `docs/GPU_ADRENO_615_2026-10-27.md` — GPU 打通、长跑验收、debugfs 陷阱
 - `docs/GPU_STATE_DUMP_CRASH_OFFLINE_2026-10-28.md` — debugfs gpu 转储崩溃离线分析、guard 补丁与实测
 - `docs/TFA_SPEAKER_2026-10-29.md` — TFA9874 扬声器：真容器、amixer oops 修复、SEC MI2S 链路、keeper 超时根因（已出声）
+- `docs/AUDIO_MIC_BRINGUP_2026-10-28.md` — 麦克风 bring-up：vendor 栈缺 PDM RX 的根因、切 mainline msm8916-wcd codec（USID3 节点/ahbix/assigned rate）、声学环回实测
 - `docs/GPS_LOC_2026-10-29.md` — GPS 实测：QMI LOC over QRTR 打通、follow-nmea 触发 900e、PMIC 看门狗自救方案
 - `docs/SENSOR_MAINLINE_2026-10-29.md` — 传感器 mainline 路线：ADSP SSC over QRTR + hexagonrpcd + ssc-qrtr 工具
 
@@ -468,7 +470,6 @@ docs/               WiFi 完整攻关档案（51 节）
 
 | 子系统 | 状态 | 已确认的事实 |
 |---|---|---|
-| 音频（ADSP） | **扬声器可用** | 扬声器（TFA9874，SEC MI2S）已出声且无杂音（用户实测）；听筒（PM660L PDM）此前已出声，但音质/杂音未验证。关键是 LPI 引脚 keeper 必须常驻（旧版 10 分钟超时会静音），见 `docs/TFA_SPEAKER_2026-10-29.md`、`modules/lpi-keeper/` |
 | 数据连接 / 通话 | ❌ 用户态未接 | IPA/rmnet 驱动已就绪；QMI WDS/Voice 服务已枚举 |
 | 电池 / 充电 | ⚠️ 基础可用 | 插拔/充放电/FG 实测通过；容量模型未校准（3050mAh 初始猜测），SMB1355 并联快充未接 |
 | 系统睡眠 (s2idle) | ❌ 会变砖 | 写入 `mem` 后设备失联，只能断电 |
