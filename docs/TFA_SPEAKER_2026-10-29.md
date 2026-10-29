@@ -159,3 +159,13 @@ sudo cat /sys/kernel/debug/x8-lpi-fast7/state   # parks 应停止增长
   听筒（EAR）仍未通：`EAR_S` 是 DAPM 控件、无独立 kcontrol，且 ADM 映射需再查。
   插孔检测未实现（mainline 无 Headset Jack input 设备、无 `HPHL/HPHR Impedance` 控件），
   当前需手动切路由，插拔自动切换待做。
+
+## 音量键（2026-10-30）
+
+- 按键：`gpio-keys`（event3，KEY_VOLUMEUP/KEY_VOLUMEDOWN）+ `pm8941_resin`（event1，
+  KEY_VOLUMEDOWN）。
+- ALSA：`/etc/asound.conf` 把 default PCM 包成 softvol（`SoftMaster` 0-255 = -51..0 dB），
+  `aplay -D default` 走软件音量；守护 `/usr/local/sbin/x8-volume-keys` 把音量键映射到
+  `SoftMaster`（每步 16）和耳机 `Digital RX1/RX2 Digital Volume`（每步 4，0-124）。
+  开机自启 `/etc/local.d/17-x8-volume.start`；状态存档 `/run/x8-volume.state{,.hw}`。
+- 实测：`SoftMaster` 64/250 下 `aplay -D default` 均正常播放；daemon 运行中。

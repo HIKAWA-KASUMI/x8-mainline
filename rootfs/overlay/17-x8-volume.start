@@ -1,0 +1,5 @@
+#!/bin/sh
+# X8 mainline volume keys daemon (KEY_VOLUMEUP/DOWN -> SoftMaster + Digital RX volumes)
+if ! pgrep -f 'x8-volume-keys' >/dev/null 2>&1; then
+    setsid /usr/local/sbin/x8-volume-keys >>/var/log/x8-volume.log 2>&1 </dev/null &
+fi
