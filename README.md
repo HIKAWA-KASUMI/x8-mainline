@@ -27,6 +27,26 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 **系统睡眠（s2idle 会变砖）**、数据/通话（QMI WDS/Voice 服务已枚举，
 用户态未接）。
 
+### 尚未测试（截至 2026-10-29 晚）
+
+本次会话验证过的：麦克风采集（扬声器 1kHz 声学环回，peak 1490）、扬声器（TFA）正常、
+GPS LOC 引擎 ON + NMEA/位置数据流（室内无 fix）、PON 重置原因读取（自重启为 PS_HOLD，
+非欠压）、PMIC PON 狗硬复位配置（驱动源码核实）。
+
+以下**仍未实测**，不要当作已验证：
+
+| 项目 | 说明 |
+| --- | --- |
+| GPS 室外 fix | 只在室内验证了无 fix 数据流（GGA 空、GSA=1、GSV 空）；真实经纬度、精度、可见星数、冷启动时长（预计 1–3 分钟）、连续跟踪均未测 |
+| 听筒主观出声 | mainline codec 栈下路由已配、aplay RC=0，但**没有耳听确认**（vendor 栈时代听筒已确认过） |
+| 耳机 / 3.5mm | HPHL/HPHR 输出、插拔检测（MBHC）、耳机麦 AMIC2 未测 |
+| 副麦 / 通话质量 | AMIC3、实际语音录音质量未测（只测了 1kHz 环回） |
+| TFA 寄存器 | 播放中 0x10/0x11（AREF/CLKS/PLL）状态未读 |
+| 音频自重启复现 | 2026-10-29 15:04 自重启（PS_HOLD 硬复位）的触发源未查明，未复现 |
+| AGPS / XTRA | 时间注入、XTRA/预测轨道注入均未实现（libqmi 1.34 无对应命令行） |
+| GPS 消费端 | NMEA 尚未接到 gpsd/geoclue（目前 x8-gps 直接打印） |
+| 长时间稳定性 | 音频/GPS 连续长跑未测 |
+
 ### SIM / modem 要点
 
 modem 固件启动后默认处于 DMS `shutting-down`：**此时 UIM 可用（能读卡），
