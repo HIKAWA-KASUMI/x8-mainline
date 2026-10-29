@@ -17,6 +17,7 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | 息屏（DPMS + 背光） | **开机自启** | `x8-screenctl` service，300s；off=背光0+DPMS off，on=DPMS on+背光恢复 |
 | 亮度调节 | **可用** | `x8-brightness [N\|+N\|-N\|on\|off\|save]`，0–100%，持久化 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
+| **CPU 调频 (cpufreq)** | **可用** | `qcom-cpufreq-hw` + `schedutil`：小核 300M–1.7088GHz（9 OPP）、大核 300M–2.208GHz（13 OPP，SDM710 gold），OSM L3 带宽投票；负载实测 1.21→1.71GHz / 1.54→2.21GHz。镜像 `release/boot.cpufreq-1.img`，见 `docs/CPUFREQ_2026-10-30.md` |
 | **SIM + LTE + 短信接收** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM）；`x8-sms` 收信 + UCS2 中文解码（5 类路由全 `uim`） |
 | **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪）。debugfs `gpu` 转储在恢复失败态会崩 → 已加 `kernel/patches/21/22`（msm_gem dma-sgt 校验，最坏降级为跳过 unmap+报错），归档镜像 `release/boot.gpu-guard.img` |
 | IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
@@ -115,6 +116,7 @@ $ ping -c2 1.1.1.1
 - `docs/GPS_LOC_2026-10-29.md` — GPS 实测：QMI LOC over QRTR 打通、follow-nmea 触发 900e、PMIC 看门狗自救方案
 - `docs/SENSOR_MAINLINE_2026-10-29.md` — 传感器 mainline 路线：ADSP SSC over QRTR + hexagonrpcd + ssc-qrtr 工具
 - `docs/VENUS_MAINLINE_2026-10-30.md` — Venus 硬解/硬编：固件 staging、v4l2 回环、stock 固件 EOS quirk（0xdeadb000）、并发会话修复（补丁 26）与 MPEG2 OPB 特例（补丁 24）
+- `docs/CPUFREQ_2026-10-30.md` — CPU 调频：qcom-cpufreq-hw + schedutil、OSM L3 投票、负载实测与大核 LMH 说明
 
 ---
 
