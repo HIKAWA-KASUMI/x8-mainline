@@ -1,0 +1,7 @@
+#!/bin/sh
+exec </dev/null >> /var/log/x8-venus.log 2>&1
+echo "=== x8-venus $(date) ==="
+if ! lsmod | grep -q '^venus_core '; then
+    sh /home/user/venusmod/load-venus.sh
+fi
+echo "=== done ==="

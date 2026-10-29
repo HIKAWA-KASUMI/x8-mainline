@@ -1,0 +1,19 @@
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -549,10 +549,13 @@
+ 
+ 		fdata.buffer_type = HFI_BUFFER_INPUT;
+ 		fdata.flags |= HFI_BUFFERFLAG_EOS;
+-		if (IS_V4(inst->core))
++		/* X8 stock Venus 5.0-00073 (V4) ignores the NULL EOS buffer
++		 * and drops the tail frames; use the 0xdeadb000 sentinel.
++		 */
++		fdata.device_addr = 0xdeadb000;
++		if (IS_IRIS2(inst->core) &&
++		    is_fw_rev_or_older(inst->core, 1, 0, 87))
+ 			fdata.device_addr = 0;
+-		else
+-			fdata.device_addr = 0xdeadb000;
+ 
+ 		ret = hfi_session_process_buf(inst, &fdata);
+ 
