@@ -17,9 +17,9 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | 息屏（DPMS + 背光） | **开机自启** | `x8-screenctl` service，300s；off=背光0+DPMS off，on=DPMS on+背光恢复 |
 | 亮度调节 | **可用** | `x8-brightness [N\|+N\|-N\|on\|off\|save]`，0–100%，持久化 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
-| **CPU 调频 (cpufreq)** | **可用** | `qcom-cpufreq-hw` + `schedutil`：小核 300M–1.7088GHz（9 OPP）、大核 300M–2.208GHz（13 OPP，SDM710 gold），OSM L3 带宽投票；负载实测 1.21→1.71GHz / 1.54→2.21GHz。镜像 `release/boot.cpufreq-1.img`，见 `docs/CPUFREQ_2026-10-30.md` |
+| **CPU 调频 (cpufreq)** | **可用** | `qcom-cpufreq-hw` + `schedutil`：小核 300M–1.7088GHz（9 OPP）、大核 300M–2.208GHz（13 OPP，SDM710 gold），OSM L3 带宽投票；负载实测 1.21→1.71GHz / 1.54→2.21GHz。镜像 `release/boot.cpufreq-2.img`（v24.06 恢复版，修复 initrd；cmdline UUID 见 docs）与 `boot.cpufreq-1.img`，见 `docs/CPUFREQ_2026-10-30.md`、`docs/GPU_SCROLL_GSK_2026-10-31.md` |
 | **SIM + LTE + 短信接收** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM）；`x8-sms` 收信 + UCS2 中文解码（5 类路由全 `uim`） |
-| **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪）。debugfs `gpu` 转储在恢复失败态会崩 → 已加 `kernel/patches/21/22`（msm_gem dma-sgt 校验，最坏降级为跳过 unmap+报错），归档镜像 `release/boot.gpu-guard.img` |
+| **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪）。debugfs `gpu` 转储在恢复失败态会崩 → 已加 `kernel/patches/21/22`（msm_gem dma-sgt 校验，最坏降级为跳过 unmap+报错），归档镜像 `release/boot.gpu-guard.img`；GTK4 的 GSK 已从 cairo 切到 gl（cairo 软渲染会导致设置类应用滚动掉帧；GPU 实测 267MHz 即可 1080x2220@60），见 `docs/GPU_SCROLL_GSK_2026-10-31.md` |
 | IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
 | 电池 / 充电 | **基础可用** | 插拔检测/充电（SDP 470mA）/放电（-380mA）/FG 电压电流温度实测正常；容量模型未校准、SMB1355 快充未启用、UPower 未接，见 `docs/BATTERY_VERIFY_2026-10-29.md` |
 | **音频（扬声器/听筒/麦克风）** | **可用** | 内置 codec 已切到 mainline msm8916-wcd 栈（PM660L ADC→PDM→LPASS，镜像 `boot.maincdc3.img`）：麦克风声学环回实测录到 1kHz（peak 1490，`Analog ADC1 Volume=8`）；扬声器（TFA9874，SEC MI2S）出声且无杂音（用户实测）；听筒路由 `Analog RDAC2 MUX=RX1`/`Analog EAR_S` 已通（耳听确认待补）。旧 vendor codec 栈缺 PDM RX 采集路径导致录音全零，已弃用。见 `docs/AUDIO_MIC_BRINGUP_2026-10-28.md`、`docs/TFA_SPEAKER_2026-10-29.md` |
@@ -118,6 +118,7 @@ $ ping -c2 1.1.1.1
 - `docs/SENSOR_MAINLINE_2026-10-29.md` — 传感器 mainline 路线：ADSP SSC over QRTR + hexagonrpcd + ssc-qrtr 工具
 - `docs/VENUS_MAINLINE_2026-10-30.md` — Venus 硬解/硬编：固件 staging、v4l2 回环、stock 固件 EOS quirk（0xdeadb000）、并发会话修复（补丁 26）与 MPEG2 OPB 特例（补丁 24）
 - `docs/CPUFREQ_2026-10-30.md` — CPU 调频：qcom-cpufreq-hw + schedutil、OSM L3 投票、负载实测与大核 LMH 说明
+- `docs/GPU_SCROLL_GSK_2026-10-31.md` — GPU 60fps 基线（es2gears）、GTK4 滚动掉帧根因（GSK cairo→gl）、cpufreq-2 修复 initrd 与触摸偶发说明
 - `docs/TODO_2026-10-30.md` — 小尾巴与后续调优清单（MPEG2 Q08C、WCD 配置残留、CPU 基准、温控/功耗等）
 
 ---
@@ -293,6 +294,7 @@ python3 scripts/fbflash.py boot boot.img
 | `x8-screenctl` | `/usr/local/bin/x8-screenctl` | 上述 service 的 Python daemon |
 | `fstab` | `/etc/fstab` | 块设备路径挂载 `/persist`、`/vendor`（ro；两者 UUID 与其他分区冲突） |
 | `init.d-hexagonrpcd` | `/etc/init.d/hexagonrpcd` | OpenRC 托管 hexagonrpcd（SSC 文件服务；`start_pre` bind `/persist/sensors`） |
+| `etc/tinydm.d/env-wayland.d/50-gsk-gl.sh` | `/etc/tinydm.d/env-wayland.d/50-gsk-gl.sh` | GTK4 走 GL 渲染（cairo 软渲染会掉帧） |
 
 安装：
 
@@ -306,6 +308,7 @@ sudo install -m 755 rootfs/overlay/init.d-x8-screenctl /etc/init.d/x8-screenctl
 sudo install -m 755 rootfs/overlay/x8-screenctl    /usr/local/bin/x8-screenctl
 sudo install -m 644 rootfs/overlay/fstab           /etc/fstab
 sudo install -m 755 rootfs/overlay/init.d-hexagonrpcd /etc/init.d/hexagonrpcd
+sudo install -Dm644 rootfs/overlay/etc/tinydm.d/env-wayland.d/50-gsk-gl.sh /etc/tinydm.d/env-wayland.d/50-gsk-gl.sh
 sudo install -m 755 tools/ssc-qrtr.py              /usr/local/bin/ssc-qrtr.py
 sudo rc-update add rmtfs default
 sudo rc-update add x8wifi default
