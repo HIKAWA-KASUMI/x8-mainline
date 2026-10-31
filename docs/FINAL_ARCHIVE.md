@@ -3397,7 +3397,7 @@ echo start > /sys/class/remoteproc/remoteproc0/state
 ```
 $ nmcli dev status
 DEVICE   TYPE      STATE        CONNECTION
-wlan0    wifi      connected    PZL8          <-- 已连接
+wlan0    wifi      connected    <SSID>          <-- 已连接
 lo       loopback  connected
 p2p-dev-wlan0 wifi-p2p disconnected
 usb0     ethernet  unmanaged
@@ -3468,7 +3468,7 @@ rtt min/avg/max = 61.721/62.135/62.550 ms
 │                 wlan0  00:0a:f5:05:24:ff                    │
 └──────────────────────┬──────────────────────────────────────┘
                        │
-                  NetworkManager -> PZL8 -> 192.168.7.105
+                  NetworkManager -> <SSID> -> 192.168.7.105
                        │
                     Internet (ping 1.1.1.1 OK)
 ```
@@ -3539,7 +3539,7 @@ IPv4: 192.168.7.105/24          (DHCP)
 IPv6: 240e:3b2:98ac:9e81:.../64 (公网，电信)
       fd00::.../64               (ULA)
       fe80::.../64               (link-local)
-wlan0: connected -> PZL8
+wlan0: connected -> <SSID>
 ping 1.1.1.1: 1 received, 0% packet loss
 ```
 
@@ -3907,7 +3907,7 @@ $ cat /sys/class/remoteproc/remoteproc0/state
 running                      <-- 自动拉起
 
 $ nmcli dev status
-wlan0  wifi  connected  PZL8  <-- 自动关联
+wlan0  wifi  connected  <SSID>  <-- 自动关联
 
 $ ip addr show wlan0
 inet 192.168.7.105/24         <-- DHCP 成功
@@ -4019,7 +4019,7 @@ lo  usb0  wlan0
 $ ip addr show wlan0 | grep 'inet '
 inet 192.168.7.105/24
 $ nmcli dev status | grep wifi
-wlan0  wifi  connected  PZL8
+wlan0  wifi  connected  <SSID>
 $ ping -c2 1.1.1.1
 2 packets transmitted, 2 received, 0% packet loss
 ```

@@ -18,7 +18,7 @@ Meizu X8 (m1852, Qualcomm SDM710/Snapdragon 710) 的 mainline Linux 移植工作
 | 亮度调节 | **可用** | `x8-brightness [N\|+N\|-N\|on\|off\|save]`，0–100%，持久化 |
 | 温度 / PMIC ADC | 可用 | thermal + spmi-adc |
 | **CPU 调频 (cpufreq)** | **可用** | `qcom-cpufreq-hw` + `schedutil`：小核 300M–1.7088GHz（9 OPP）、大核 300M–2.208GHz（13 OPP，SDM710 gold），OSM L3 带宽投票；负载实测 1.21→1.71GHz / 1.54→2.21GHz。镜像 `release/boot.cpufreq-2.img`（v24.06 恢复版，修复 initrd；cmdline UUID 见 docs）与 `boot.cpufreq-1.img`，见 `docs/CPUFREQ_2026-10-30.md`、`docs/GPU_SCROLL_GSK_2026-10-31.md` |
-| **SIM + LTE + 短信接收** | **可用** | `x8-modem` 开机自启；USIM ready，ICCID 可读，注册 LTE MCC 460/MNC 1（UNICOM）；`x8-sms` 收信 + UCS2 中文解码（5 类路由全 `uim`） |
+| **SIM + LTE + 短信接收** | **可用** | `x8-modem` 开机自启；ModemManager + Chatty 实时收信；注册 LTE MCC 460/MNC 1（UNICOM）。`x8-sms` 已停用/不在 default，仅保留为手动 UIM 诊断；详见 `docs/MODEM_SMS_2026-10-31.md` |
 | **GPU (Adreno 615)** | **可用** | freedreno `FD615`；kmscube 1080x2220@60fps 连续 60 秒无 hangcheck；固件已内嵌 `boot.gpu-4.img`（1.7s 就绪）。debugfs `gpu` 转储在恢复失败态会崩 → 已加 `kernel/patches/21/22`（msm_gem dma-sgt 校验，最坏降级为跳过 unmap+报错），归档镜像 `release/boot.gpu-guard.img`；GTK4 的 GSK 已从 cairo 切到 gl（cairo 软渲染会导致设置类应用滚动掉帧；GPU 实测 267MHz 即可 1080x2220@60），见 `docs/GPU_SCROLL_GSK_2026-10-31.md` |
 | IPA | 可用 | 开机 probe 成功（`boot.gpu-4.img` 内嵌固件）；rmnet 数据路径未验证 |
 | 电池 / 充电 | **基础可用** | 插拔检测/充电（SDP 470mA）/放电（-380mA）/FG 电压电流温度实测正常；容量模型未校准、SMB1355 快充未启用、UPower 未接，见 `docs/BATTERY_VERIFY_2026-10-29.md` |
@@ -63,15 +63,19 @@ qmicli -d qrtr://0 --nas-get-serving-system
 
 依赖 Alpine 包 `qmi-utils` + `qrtr`。内核侧无需改动（QRTR/GLINK 已内建）。
 
-**短信**：`qmicli` 没有读短信的接口，而且**没有 WMS 客户端在位时 modem 会
-直接丢弃短信**。`tools/x8-sms.c` 补上了这两块：`x8-sms list` 读 SIM 里的
-`EF_SMS`，`x8-sms watch` 常驻保持收信通道。`x8-sms` 开机自启，
-新短信写入 `/var/log/x8-sms.log`。
+**短信**：当前收信路径是 **ModemManager 1.22 + Chatty**。MM 会设置 WMS
+`New MT Message Indicator`，新短信经 `Event Report` 实时进入 Chatty 本地库；
+随后 Chatty/MM 消费并删除 modem 副本，所以事后 `mmcli --messaging-list-sms`
+和 UIM `EF_SMS` 为空是正常的。
 
-**不要在设备上装 ModemManager**：它的 QRTR 支持只发现控制服务，看不到这颗
-modem，却仍会接管并把 operating mode 改回 `shutting-down`，导致注册丢失。
+`tools/x8-sms.c` 仅保留为手动 UIM 诊断：它没有发送 `Set Event Report`，
+不能作为实时收信判断；服务默认已停用（`rc-service x8-sms status` 应为
+stopped，不在 default runlevel）。需要 headless 收信时再修它。
 
-详见 `docs/MODEM_SIM_2026-10-27.md`。
+早期“不要装 ModemManager”的结论已作废（MM 1.22 实测可用）；MM 会把
+class 0/1 路由设回 nv，但这不影响 Chatty，只影响 x8-sms 的 UIM 路径。
+
+详见 `docs/MODEM_SMS_2026-10-31.md` 与 `docs/MODEM_SIM_2026-10-27.md`。
 
 ```
 $ cat /sys/class/remoteproc/remoteproc0/state
@@ -81,7 +85,7 @@ lo  usb0  wlan0
 $ ip addr show wlan0 | grep 'inet '
 inet 192.168.7.105/24
 $ nmcli dev status | grep wifi
-wlan0  wifi  connected  PZL8
+wlan0  wifi  connected  <SSID>
 $ ping -c2 1.1.1.1
 2 packets transmitted, 2 received, 0% packet loss
 ```
@@ -109,6 +113,7 @@ $ ping -c2 1.1.1.1
 - `docs/BUILD_FORM_UNCHANGED.md` — 内建配置的不变量清单
 - `docs/POWER_SCREEN_2026-10-27.md` — 电源键 + 息屏，含 s2idle 失败记录
 - `docs/MODEM_SIM_2026-10-27.md` — modem 自启、SIM/LTE、短信接收与解码
+- `docs/MODEM_SMS_2026-10-31.md` — SIM 感叹号/短信收信排查：MM+Chatty 链路、x8-sms 停用、SMSC 时间戳异常
 - `docs/BATTERY_VERIFY_2026-10-29.md` — 电池/充电实测：插拔、充放电电流、FG 容量模型问题
 - `docs/GPU_ADRENO_615_2026-10-27.md` — GPU 打通、长跑验收、debugfs 陷阱
 - `docs/GPU_STATE_DUMP_CRASH_OFFLINE_2026-10-28.md` — debugfs gpu 转储崩溃离线分析、guard 补丁与实测
@@ -120,6 +125,9 @@ $ ping -c2 1.1.1.1
 - `docs/CPUFREQ_2026-10-30.md` — CPU 调频：qcom-cpufreq-hw + schedutil、OSM L3 投票、负载实测与大核 LMH 说明
 - `docs/GPU_SCROLL_GSK_2026-10-31.md` — GPU 60fps 基线（es2gears）、GTK4 滚动掉帧根因（GSK cairo→gl）、cpufreq-2 修复 initrd 与触摸偶发说明
 - `docs/TODO_2026-10-30.md` — 小尾巴与后续调优清单（MPEG2 Q08C、WCD 配置残留、CPU 基准、温控/功耗等）
+
+> 注：部分早期文档引用了本地未入库的 `research/` 目录；本仓库只保留
+> `docs/` 下的正式记录。
 
 ---
 
@@ -529,7 +537,7 @@ docs/               WiFi 完整攻关档案（51 节）
 
 设备启动后有两个通道：
 
-- **SSH**：`ssh user@172.16.42.1`（密码 `x1`）— rootfs 起来后可用
+- **SSH**：`ssh user@172.16.42.1`（密码见本地私密记录，不在仓库保存）— rootfs 起来后可用
 - **Telnet**：`telnet 172.16.42.1` — initrd 阶段即可用，root shell
 
 刷机工具 `scripts/fbflash.py` 实现了裸 fastboot 协议（不依赖 android-tools）：
